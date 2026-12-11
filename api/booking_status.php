@@ -4,6 +4,10 @@ require_once __DIR__ . '/../includes/classes/TravelEligibility.php';
 require_once __DIR__ . '/../includes/classes/ActiveJobPolicy.php';
 require_once __DIR__ . '/../includes/classes/BookingCancellation.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteTravelService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php';
+require_once __DIR__ . '/../includes/classes/PaymentAcknowledgmentService.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+require_once __DIR__ . '/../includes/booking_lifecycle_fingerprint.php';
 require_once __DIR__ . '/../includes/booking_errors.php';
 
 header('Content-Type: application/json; charset=utf-8');
@@ -25,10 +29,13 @@ $role = (string)$currentUser['role'];
 session_write_close();
 
 try {
+    $publishedReviewFilter = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'review_rows');
     $holdFields = BookingCancellation::trackingFields($pdo);
     $otherActive = ActiveJobPolicy::sql('other_booking', $pdo);
     $stmt = $pdo->prepare("SELECT b.*, $holdFields, cu.is_active AS customer_active,
         wu.is_active AS worker_active, wu.is_verified AS worker_verified, wu.email_verified_at,
+        (SELECT COUNT(*) FROM reviews review_rows
+            WHERE review_rows.worker_id=b.worker_id AND $publishedReviewFilter) AS review_count,
         EXISTS(SELECT 1 FROM booking_status_history bh
             WHERE bh.booking_id=b.id AND bh.to_status='cancelled'
               AND bh.reason LIKE '%unanswered-response SLA%') AS sla_expired,
@@ -71,6 +78,38 @@ $arrivalRequest = $arrivalStmt->fetch();
 $isLegacyModel = ($booking['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly';
 $isSpecificModel = ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote';
 $latestTravelAuth = $isSpecificModel ? SpecificQuoteTravelService::latestForBooking($pdo, (int)$booking['id']) : null;
+$latestSettlement = $isSpecificModel ? SpecificQuoteSettlementService::latestForBooking($pdo, (int)$booking['id']) : null;
+$paymentAcknowledgment = PaymentAcknowledgmentService::getForBooking($pdo, (int)$booking['id']);
+$lifecycleState = [
+    'status' => $booking['status'],
+    'travel_auth_status' => $latestTravelAuth['status'] ?? null,
+    'travel_started_at' => $booking['travel_started_at'],
+    'started_at' => $booking['started_at'],
+    'completed_at' => $booking['completed_at'],
+    'customer_arrival_confirmed_at' => $latestTravelAuth['customer_arrival_confirmed_at'] ?? null,
+    'worker_arrival_confirmed_at' => $latestTravelAuth['worker_arrival_confirmed_at'] ?? null,
+    'worker_arrival_method' => $latestTravelAuth['worker_arrival_method'] ?? null,
+    'arrival_method' => $isSpecificModel ? ($booking['arrival_method'] ?? null) : null,
+    'arrived_at' => $isSpecificModel ? ($booking['arrival_verified_at'] ?? null) : null,
+    'mutual_arrival_verified_at' => $latestTravelAuth['arrival_verified_at'] ?? null,
+    'customer_safety_acknowledged_at' => $latestTravelAuth['customer_safety_acknowledged_at'] ?? null,
+    'worker_safety_acknowledged_at' => $latestTravelAuth['worker_safety_acknowledged_at'] ?? null,
+    'safety_verified_at' => $latestTravelAuth['safety_verified_at'] ?? null,
+    'work_started_at' => $latestTravelAuth['work_started_at'] ?? null,
+    'completion_status' => $latestTravelAuth['completion_status'] ?? 'none',
+    'worker_completion_submitted_at' => $latestTravelAuth['worker_completion_submitted_at'] ?? null,
+    'customer_completion_confirmed_at' => $latestTravelAuth['customer_completion_confirmed_at'] ?? null,
+    'customer_completion_disputed_at' => $latestTravelAuth['customer_completion_disputed_at'] ?? null,
+    'completion_verified_at' => $latestTravelAuth['completion_verified_at'] ?? null,
+    'settlement_status' => $latestSettlement['status'] ?? null,
+    'settlement_id' => $latestSettlement['id'] ?? null,
+    'payment_ack_status' => $paymentAcknowledgment['status'] ?? null,
+    'payment_ack_version' => $paymentAcknowledgment['version'] ?? null,
+    'cancellation_hold' => $cancellationHold,
+    'review_count' => (int)$booking['review_count'],
+    'updated_at' => $booking['updated_at'],
+];
+$lifecycleFingerprint = bookingLifecycleFingerprint($lifecycleState);
 $readinessExpired = $latestTravelAuth !== null && TravelDelayPolicy::readinessExpired($latestTravelAuth, time());
 $originalArrival = $latestTravelAuth !== null ? TravelDelayPolicy::originalArrivalSeconds($latestTravelAuth) : null;
 $specificTravelCanStart = $isSpecificModel
@@ -105,6 +144,8 @@ echo json_encode([
     'worker_arrival_confirmed_at' => $latestTravelAuth['worker_arrival_confirmed_at'] ?? null,
     'worker_arrival_method' => $latestTravelAuth['worker_arrival_method'] ?? null,
     'customer_arrival_confirmed_at' => $latestTravelAuth['customer_arrival_confirmed_at'] ?? null,
+    'arrival_method' => $isSpecificModel ? ($booking['arrival_method'] ?? null) : null,
+    'arrived_at' => $isSpecificModel ? ($booking['arrival_verified_at'] ?? null) : null,
     'mutual_arrival_verified_at' => $latestTravelAuth['arrival_verified_at'] ?? null,
     'customer_safety_acknowledged_at' => $latestTravelAuth['customer_safety_acknowledged_at'] ?? null,
     'worker_safety_acknowledged_at' => $latestTravelAuth['worker_safety_acknowledged_at'] ?? null,
@@ -115,6 +156,9 @@ echo json_encode([
     'customer_completion_confirmed_at' => $latestTravelAuth['customer_completion_confirmed_at'] ?? null,
     'customer_completion_disputed_at' => $latestTravelAuth['customer_completion_disputed_at'] ?? null,
     'completion_verified_at' => $latestTravelAuth['completion_verified_at'] ?? null,
+    'settlement_status' => $latestSettlement['status'] ?? null,
+    'payment_ack_status' => $paymentAcknowledgment['status'] ?? null,
+    'lifecycle_fingerprint' => $lifecycleFingerprint,
     'tracking_release_ms' => (int)$booking['released_ms'],
     'travel_started_at_ms' => $booking['travel_started_at_ms'] === null ? null : (int)$booking['travel_started_at_ms'],
     'booking_id'            => (int)$booking['id'],

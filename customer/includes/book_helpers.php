@@ -22,6 +22,15 @@ if (!isLoggedIn()) {
 }
 
 requireLogin(ROLE_CUSTOMER);
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'confirm_booking') {
+    verifyCsrf();
+    http_response_code(410);
+    header('Content-Type: text/html; charset=UTF-8');
+    $discoveryUrl = htmlspecialchars(BASE_URL . '/customer/discover.php', ENT_QUOTES, 'UTF-8');
+    exit('<!doctype html><html lang="en"><meta charset="utf-8"><title>Booking flow retired</title><body><h1>Hourly booking is no longer available</h1><p>Use specific-service discovery to request a quotation.</p><p><a href="' . $discoveryUrl . '">Go to specific-service discovery</a></p></body></html>');
+}
+
 currentBookingIntent($_SESSION);
 $user = getCurrentUser();
 $pdo  = getDB();

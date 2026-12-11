@@ -28,9 +28,30 @@ function chatReadSchemaReady(PDO $pdo, bool $refresh = false): bool {
     return $cache[$dbName];
 }
 
-function getUnreadChatMessageCount(PDO $pdo, int $userId): int {
+function resetUnreadChatMessageCache(?int $userId = null): void {
+    if (!isset($GLOBALS['_fixitpro_unread_chat_cache']) || !is_array($GLOBALS['_fixitpro_unread_chat_cache'])) {
+        $GLOBALS['_fixitpro_unread_chat_cache'] = [];
+        return;
+    }
+    if ($userId === null) {
+        $GLOBALS['_fixitpro_unread_chat_cache'] = [];
+        return;
+    }
+    $suffix = ':' . $userId;
+    foreach (array_keys($GLOBALS['_fixitpro_unread_chat_cache']) as $cacheKey) {
+        if (str_ends_with((string)$cacheKey, $suffix)) {
+            unset($GLOBALS['_fixitpro_unread_chat_cache'][$cacheKey]);
+        }
+    }
+}
+
+function getUnreadChatMessageCount(PDO $pdo, int $userId, bool $fresh = false): int {
     if ($userId <= 0 || !chatReadSchemaReady($pdo)) {
         return 0;
+    }
+    $cacheKey = spl_object_id($pdo) . ':' . $userId;
+    if (!$fresh && isset($GLOBALS['_fixitpro_unread_chat_cache']) && array_key_exists($cacheKey, $GLOBALS['_fixitpro_unread_chat_cache'])) {
+        return (int)$GLOBALS['_fixitpro_unread_chat_cache'][$cacheKey];
     }
     $stmt = $pdo->prepare('
         SELECT COUNT(*)
@@ -41,7 +62,9 @@ function getUnreadChatMessageCount(PDO $pdo, int $userId): int {
           AND (b.customer_id = ? OR b.worker_id = ?)
     ');
     $stmt->execute([$userId, $userId, $userId]);
-    return (int)$stmt->fetchColumn();
+    $count = (int)$stmt->fetchColumn();
+    $GLOBALS['_fixitpro_unread_chat_cache'][$cacheKey] = $count;
+    return $count;
 }
 
 function getChatConversations(PDO $pdo, int $userId, string $role): array {
@@ -131,6 +154,7 @@ function markBookingMessagesRead(PDO $pdo, int $userId, int $bookingId, ?int $up
         WHERE user_id = ? AND type = 'message' AND dedupe_key LIKE ? AND is_read = 0
     ");
     $notifUpd->execute([$userId, 'chat:' . $bookingId . ':%']);
+    resetUnreadChatMessageCache($userId);
 
     return $marked;
 }
@@ -156,6 +180,6 @@ function sendBookingMessage(PDO $pdo,int $userId,int $bookingId,mixed $text,mixe
             $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,'New message',?,'message',?)")->execute([$receiver,'New message in booking #'.$bookingId.'. Open the conversation to reply.',$prefix.$id]);
             $q=$pdo->prepare('SELECT id,message,created_at FROM messages WHERE id=?');$q->execute([$id]);$row=$q->fetch();
         }
-        $pdo->commit();$row['id']=(int)$row['id'];$row['is_mine']=true;$row['time']=date('g:i A',strtotime($row['created_at']));return $row;
+        $pdo->commit();resetUnreadChatMessageCache($receiver);$row['id']=(int)$row['id'];$row['is_mine']=true;$row['time']=date('g:i A',strtotime($row['created_at']));return $row;
     }catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();throw $e;}
 }

@@ -31,6 +31,13 @@
   const persist = () => { try { if (input.value || pending) sessionStorage.setItem(storageKey, JSON.stringify({ draft: input.value, pending })); else sessionStorage.removeItem(storageKey); } catch (_) {} };
   input.addEventListener('input', persist);
   function notice(message) { status.textContent = message; status.hidden = !message; }
+  const connPill = document.getElementById('chatConnPill');
+  function setConnState(isLive) {
+    if (!connPill) return;
+    connPill.classList.toggle('is-live', isLive);
+    connPill.classList.toggle('is-reconnecting', !isLive);
+    connPill.textContent = isLive ? 'Live' : 'Reconnecting…';
+  }
 
   function updateUnreadBadges(total) {
     const count = Number(total) || 0;
@@ -121,9 +128,13 @@
         if (!message.is_mine) hasIncomingUnread = true;
       }
       if (nearBottom) feed.scrollTop = feed.scrollHeight;
+      setConnState(true);
       notice(sendError);
       if (hasIncomingUnread) acknowledgeRead();
-    } catch (_) { if (active) notice(authorized ? 'Messages could not refresh. Your draft is safe; we will retry.' : 'Chat access expired or is unavailable. Keep a copy of your draft and sign in again.'); }
+    } catch (_) {
+      setConnState(false);
+      if (active) notice(authorized ? 'Messages could not refresh. Your draft is safe; we will retry.' : 'Chat access expired or is unavailable. Keep a copy of your draft and sign in again.');
+    }
     finally { fetching = false; if (active && authorized && !document.hidden) { clearTimeout(timer); timer = setTimeout(poll, 3000); } }
   }
   form.addEventListener('submit', async event => {
@@ -145,5 +156,7 @@
   document.addEventListener('visibilitychange', () => { clearTimeout(timer); if (!document.hidden) { poll(); acknowledgeRead(); } });
   window.addEventListener('pagehide', () => { persist(); active = false; clearTimeout(timer); pollController?.abort(); sendController?.abort(); });
   window.addEventListener('pageshow', event => { if (event.persisted) { active = true; poll(); } });
+  window.addEventListener('offline', () => setConnState(false));
+  window.addEventListener('online', () => { setConnState(true); if (active) poll(); });
   poll();
 })();

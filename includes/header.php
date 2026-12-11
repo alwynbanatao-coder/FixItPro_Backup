@@ -29,8 +29,8 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
             if (tc) tc.setAttribute('content', dark ? '#0A0D14' : '#F8FAFC');
         })();
     </script>
-    <link rel="preconnect" href="https://unpkg.com" crossorigin>
-    <link rel="dns-prefetch" href="https://unpkg.com">
+    <link rel="preload" href="<?= BASE_URL ?>/assets/vendor/fonts/InstrumentSans.ttf" as="font" type="font/ttf" crossorigin>
+    <link rel="preload" href="<?= BASE_URL ?>/assets/vendor/fonts/WixMadeforDisplay.ttf" as="font" type="font/ttf" crossorigin>
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/main.css?v=<?= filemtime(__DIR__.'/../assets/css/main.css') ?>">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/enhancements.css?v=<?= filemtime(__DIR__.'/../assets/css/enhancements.css') ?>">
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/workflow.css?v=<?= filemtime(__DIR__.'/../assets/css/workflow.css') ?>">
@@ -40,12 +40,12 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/dashboard-enhancements.css?v=<?= filemtime(__DIR__.'/../assets/css/dashboard-enhancements.css') ?>">
     <?php endif; ?>
     <?php if ($role): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/shell_navigation.css?v=<?= filemtime(__DIR__.'/../assets/css/shell_navigation.css') ?>"><?php endif; ?>
-    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/stitch_foundation.css?v=<?= filemtime(__DIR__.'/../assets/css/stitch_foundation.css') ?>">
     <?php if ($role === ROLE_ADMIN): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/admin_phase4.css?v=<?= filemtime(__DIR__.'/../assets/css/admin_phase4.css') ?>"><?php endif; ?>
     <?php if (!$role): ?><link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/public_auth_phase5.css?v=<?= filemtime(__DIR__.'/../assets/css/public_auth_phase5.css') ?>"><?php endif; ?>
     <link rel="stylesheet" href="<?= BASE_URL ?>/assets/vendor/sweetalert2/sweetalert2.min.css?v=11.26.26">
     <?php require_once __DIR__ . '/svg_icons.php'; ?>
     <?= $extraHead ?? '' ?>
+    <link rel="stylesheet" href="<?= BASE_URL ?>/assets/css/stitch_foundation.css?v=<?= filemtime(__DIR__.'/../assets/css/stitch_foundation.css') ?>">
 </head>
 <body class="<?= ($embeddedTracking || $embeddedChat) ? 'tracking-embedded' . (!empty($reviewModal) ? ' review-embedded' : '') . ($embeddedChat ? ' chat-embedded' : '') : ($role ? 'has-sidebar has-mobile-nav' : '') ?>">
 
@@ -58,7 +58,7 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
 <nav class="public-nav" id="mainNav">
     <div class="nav-container">
         <a href="<?= BASE_URL ?>/" class="nav-logo">
-            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
+            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" decoding="async" fetchpriority="high">
         </a>
         <ul class="nav-links" id="navLinks">
             <li><a href="<?= BASE_URL ?>/#services">Services</a></li>
@@ -79,7 +79,7 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
             <a href="<?= BASE_URL ?>/login.php" class="btn btn-ghost">Log In</a>
             <a href="<?= BASE_URL ?>/register.php" class="btn btn-primary">Get Started</a>
         </div>
-        <button class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-controls="navLinks" aria-expanded="false">
+        <button type="button" class="nav-toggle" id="navToggle" aria-label="Toggle menu" aria-controls="navLinks" aria-expanded="false">
             <span></span><span></span><span></span>
         </button>
     </div>
@@ -98,13 +98,16 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
         <div class="topbar-right">
             <?php
             $unread = 0;
+            $latestNotificationId = 0;
             if ($user) {
-                $stmt = getDB()->prepare('SELECT COUNT(*) FROM notifications WHERE user_id=? AND is_read=0 AND ' . visibleNotificationPredicate());
-                $stmt->execute([$user['id']]);
-                $unread = (int)$stmt->fetchColumn();
+                $stmt = getDB()->prepare('SELECT COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END), 0) AS unread_count, COALESCE(MAX(id), 0) AS latest_id FROM notifications WHERE user_id=? AND ' . visibleNotificationPredicate());
+                $stmt->execute([(int)$user['id']]);
+                $notifMeta = $stmt->fetch(PDO::FETCH_ASSOC);
+                $unread = (int)($notifMeta['unread_count'] ?? 0);
+                $latestNotificationId = (int)($notifMeta['latest_id'] ?? 0);
             }
             ?>
-            <button type="button" class="icon-btn notif-btn" id="notifBtn" aria-label="Notifications<?= $unread > 0 ? ' (' . $unread . ' unread)' : '' ?>">
+            <button type="button" class="icon-btn notif-btn" id="notifBtn" aria-haspopup="dialog" aria-expanded="false" aria-label="Notifications<?= $unread > 0 ? ' (' . $unread . ' unread)' : '' ?>">
                 <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                     <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
                 </svg>
@@ -121,7 +124,7 @@ $embeddedChat = $chatModal && in_array($role, [ROLE_CUSTOMER, ROLE_WORKER], true
             <div class="user-chip">
                 <div class="user-avatar-sm"><?= strtoupper(substr($user['name'] ?? 'U', 0, 1)) ?></div>
                 <span><?= e(explode(' ', $user['name'] ?? '')[0]) ?></span>
-                <a href="<?= BASE_URL ?>/logout.php" class="logout-link" title="Logout">
+                <a href="<?= BASE_URL ?>/logout.php" class="logout-link" title="Logout" aria-label="Logout">
                     <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
                         <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>
                     </svg>
@@ -180,7 +183,7 @@ window.APP_USER_ROLE = <?= json_encode($role) ?>;
 </script>
 <?php if (!$embeddedTracking): ?>
 <script>
-window.FIXITPRO_NOTIFICATIONS = <?= json_encode(['latest_id'=>(int)(getDB()->query('SELECT COALESCE(MAX(id),0) FROM notifications WHERE user_id='.(int)$user['id'].' AND '.visibleNotificationPredicate())->fetchColumn())]) ?>;
+window.FIXITPRO_NOTIFICATIONS = <?= json_encode(['latest_id' => $latestNotificationId]) ?>;
 </script>
 <script src="<?= BASE_URL ?>/assets/js/notification_center.js?v=<?= filemtime(__DIR__ . '/../assets/js/notification_center.js') ?>" defer></script>
 <?php endif; ?>

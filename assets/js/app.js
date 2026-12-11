@@ -39,7 +39,7 @@ window.smoothCloseDialog = function(dialogEl, onClosed) {
   function trackingUrl(value) {
     try {
       const url = new URL(value, location.href);
-      const parameter = url.pathname === reviewPath ? 'booking_id' : 'id';
+      const parameter = url.pathname === reviewPath || url.searchParams.has('booking_id') ? 'booking_id' : 'id';
       if (url.origin !== location.origin || ![trackingPath, reviewPath].includes(url.pathname)
         || !/^[1-9]\d*$/.test(url.searchParams.get(parameter) || '')) return null;
       return url;
@@ -85,7 +85,7 @@ window.smoothCloseDialog = function(dialogEl, onClosed) {
     if (!url || typeof HTMLDialogElement === 'undefined') return false;
     const review = url.pathname === reviewPath;
     const pagePath = url.pathname;
-    const bookingId = url.searchParams.get(review ? 'booking_id' : 'id');
+    const bookingId = url.searchParams.get('booking_id') || url.searchParams.get('id');
     const title = review ? 'Rate & Review' : 'Track Worker';
     if (!dialog) {
       dialog = document.createElement('dialog');
@@ -390,9 +390,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // ── Universal Password Visibility Toggle ──────────────────
   document.querySelectorAll('input[type="password"]').forEach(pwdInput => {
-    if (pwdInput.closest('.password-toggle-wrapper')) return;
-    const existingToggle = pwdInput.parentElement.querySelector(':scope > .password-toggle-btn[aria-controls]');
-    if (existingToggle && existingToggle.getAttribute('aria-controls') === pwdInput.id) return;
+    if (pwdInput.dataset.fxPwToggle === '1' || pwdInput.closest('.password-toggle-wrapper, .fx-pw-wrap')) return;
+    const existingToggle = pwdInput.parentElement?.querySelector(':scope > .password-toggle-btn, :scope > .fx-pw-toggle, :scope > button[aria-label*="password" i]');
+    if (existingToggle) return;
+    pwdInput.dataset.fxPwToggle = '1';
 
     const wrapper = document.createElement('div');
     wrapper.className = 'password-toggle-wrapper';
@@ -1421,12 +1422,13 @@ window.SW = {
 
         const data = await res.json();
         if (res.ok && data.success) {
-          SwalDark.fire({
+          await SwalDark.fire({
             icon: 'success',
             title: 'Dispute Submitted',
             text: data.message || 'Your dispute has been logged and is under admin review.',
             confirmButtonText: 'OK'
           });
+          window.location.reload();
         } else {
           throw new Error(data.error || 'Failed to submit complaint');
         }
@@ -1468,9 +1470,18 @@ window.SW = {
       if (!response.ok || !result.success) {
         throw new Error(result.error || 'The reply could not be submitted.');
       }
+      const submittedText = replyField ? replyField.value.trim() : '';
       const confirmation = document.createElement('div');
       confirmation.className = 'alert alert-success';
-      confirmation.textContent = result.message || 'Your statement was submitted for administrator review.';
+      const heading = document.createElement('strong');
+      heading.textContent = result.message || 'Your statement was submitted for administrator review.';
+      confirmation.appendChild(heading);
+      if (submittedText) {
+        const body = document.createElement('p');
+        body.style.cssText = 'white-space:pre-wrap;margin:.35rem 0 0;font-size:.85rem;';
+        body.textContent = submittedText;
+        confirmation.appendChild(body);
+      }
       form.replaceWith(confirmation);
     } catch (error) {
       if (errorBox) {
@@ -2064,6 +2075,13 @@ window.SW = {
       });
 
       select.addEventListener('change', syncTrigger);
+      if (typeof MutationObserver !== 'undefined') {
+        const mo = new MutationObserver(() => {
+          syncTrigger();
+          if (!panel.hidden) renderOptions(searchInput.value);
+        });
+        mo.observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+      }
       document.addEventListener('click', (e) => {
         if (!panel.hidden && !wrapper.contains(e.target)) closePanel(false);
       });
@@ -2137,11 +2155,84 @@ window.SW = {
       });
     }
 
-    if (document.readyState === 'loading') {
-      document.addEventListener('DOMContentLoaded', () => { initSearchableSelects(); initPopoverMenus(); initMotionChoreography(); });
-    } else {
+    function initResponsiveTables(root = document) {
+      root.querySelectorAll('.dashboard-main table').forEach((table) => {
+        if (table.closest('.table-container, .table-responsive, .p6-table-scroll')) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'p6-table-scroll';
+        table.parentNode.insertBefore(wrap, table);
+        wrap.appendChild(table);
+      });
+    }
+
+    const EYE_OPEN_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+
+    function initPasswordToggles(root = document) {
+      root.querySelectorAll('input[type="password"]').forEach((input) => {
+        if (input.dataset.fxPwToggle === '1' || input.closest('.fx-pw-wrap, .password-toggle-wrapper')) return;
+        const parent = input.parentElement;
+        if (!parent || parent.querySelector('button[aria-label*="password" i], .password-toggle, .toggle-password, .password-toggle-btn, .fx-pw-toggle')) return;
+        input.dataset.fxPwToggle = '1';
+        const wrap = document.createElement('div');
+        wrap.className = 'fx-pw-wrap';
+        parent.insertBefore(wrap, input);
+        wrap.appendChild(input);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fx-pw-toggle';
+        btn.setAttribute('aria-label', 'Show password');
+        btn.setAttribute('aria-pressed', 'false');
+        btn.innerHTML = EYE_OPEN_SVG;
+        btn.addEventListener('click', () => {
+          const showing = input.type === 'text';
+          input.type = showing ? 'password' : 'text';
+          btn.setAttribute('aria-pressed', String(!showing));
+          btn.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+          btn.innerHTML = showing ? EYE_OPEN_SVG : EYE_OFF_SVG;
+        });
+        wrap.appendChild(btn);
+      });
+    }
+
+    function initDiscoveryChoiceSummary(root = document) {
+      const form = root.querySelector('#specificDiscoveryForm');
+      const svcChip = root.querySelector('#fxSummaryServiceChip span');
+      const locChip = root.querySelector('#fxSummaryLocationChip span');
+      if (!form || !svcChip || !locChip) return;
+      const sync = () => {
+        const checked = Array.from(form.querySelectorAll('input[name="service_ids[]"]:checked, input[name="services[]"]:checked'));
+        if (checked.length === 1) {
+          const lbl = checked[0].closest('label')?.textContent?.trim() || '1 service selected';
+          svcChip.textContent = lbl.length > 34 ? lbl.slice(0, 32) + '…' : lbl;
+        } else if (checked.length > 1) {
+          svcChip.textContent = `${checked.length} services selected`;
+        } else {
+          svcChip.textContent = 'Select a service';
+        }
+        const brgy = form.querySelector('select[name="barangay"], #discoveryBarangaySelect');
+        const brgyVal = brgy && brgy.value ? brgy.value.trim() : '';
+        locChip.textContent = brgyVal ? `${brgyVal}, Bacolod` : 'Bacolod City';
+      };
+      form.addEventListener('change', sync);
+      sync();
+    }
+
+    window.FixItInitResponsiveTables = initResponsiveTables;
+    window.FixItInitPasswordToggles = initPasswordToggles;
+
+    const bootEnhancements = () => {
       initSearchableSelects();
       initPopoverMenus();
       initMotionChoreography();
+      initResponsiveTables();
+      initPasswordToggles();
+      initDiscoveryChoiceSummary();
+    };
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', bootEnhancements);
+    } else {
+      bootEnhancements();
     }
   })();

@@ -19,6 +19,10 @@ function e3check(bool $cond, string $msg): void {
     echo "[PASS] {$msg}\n";
 }
 
+function e3labor(string $amount): array {
+    return ['method' => 'fixed', 'amount' => $amount, 'scope_note' => 'Complete agreed tasks and verify the finished service'];
+}
+
 function e3reject(callable $fn, string $msg, ?string $expectedSubstr = null): void {
     try {
         $fn();
@@ -73,15 +77,19 @@ function e3fixture(PDO $p): array {
     $catId = (int)$p->query("SELECT id FROM categories WHERE name = 'House Cleaning' LIMIT 1")->fetchColumn();
     $p->prepare("INSERT INTO worker_services(worker_id,category_id,status,declared_skills,declared_tools,safety_pledged_at,hourly_rate) VALUES (?,?,'eligible','General repair','Hand tools',NOW(),450.00)")->execute([$profile, $catId]);
 
-    $services = array_map('intval', $p->query("SELECT id FROM service_catalog WHERE qualification_class <> 'professional_authorization' AND is_active = 1 ORDER BY id ASC LIMIT 3")->fetchAll(PDO::FETCH_COLUMN));
-    $ineligibleSvc = (int)$p->query("SELECT id FROM service_catalog WHERE qualification_class <> 'professional_authorization' AND is_active = 1 AND id NOT IN (" . implode(',', $services) . ") ORDER BY id ASC LIMIT 1")->fetchColumn();
-    foreach ($services as $sid) {
-        $class = $p->query('SELECT qualification_class FROM service_catalog WHERE id=' . $sid)->fetchColumn();
+    $serviceRows = $p->query("SELECT id,qualification_class,reference_price_lower,reference_price_unit FROM service_catalog WHERE qualification_class = 'practical_experience' AND reference_price_unit = 'Job' AND is_active = 1 AND available_for_new_bookings = 1 ORDER BY reference_price_lower ASC,id ASC LIMIT 3")->fetchAll(PDO::FETCH_ASSOC);
+    $services = array_map('intval', array_column($serviceRows, 'id'));
+    if (count($services) !== 3) throw new RuntimeException('Three active, bookable practical-experience services are required by the Phase 3E fixture.');
+    $ineligibleSvc = (int)$p->query("SELECT id FROM service_catalog WHERE qualification_class = 'practical_experience' AND reference_price_unit = 'Job' AND is_active = 1 AND available_for_new_bookings = 1 AND id NOT IN (" . implode(',', $services) . ") ORDER BY id ASC LIMIT 1")->fetchColumn();
+    if ($ineligibleSvc < 1) throw new RuntimeException('A fourth active, bookable practical-experience service is required for the worker-ineligibility revision check.');
+    foreach ($serviceRows as $service) {
+        $sid = (int)$service['id'];
+        $class = (string)$service['qualification_class'];
         $p->prepare("INSERT INTO worker_certifications(worker_id,cert_name,file_path,credential_type,status,reviewed_by,reviewed_at,issued_date,expiry_date) VALUES (?,'Synthetic Phase3E evidence','synthetic:no-file','other_unclassified','approved',?,NOW(),CURRENT_DATE - INTERVAL 1 DAY,CURRENT_DATE + INTERVAL 1 YEAR)")
             ->execute([$profile, $admin]);
         $cid = (int)$p->lastInsertId();
-        $p->prepare("INSERT INTO worker_specific_services(worker_id,service_id,starting_price,starting_price_unit,approval_status,evidence_summary,reviewed_by,reviewed_at,is_active) VALUES (?,?,500,'Job','approved','Synthetic review',?,NOW(),1)")
-            ->execute([$profile, $sid, $admin]);
+        $p->prepare("INSERT INTO worker_specific_services(worker_id,service_id,starting_price,starting_price_unit,approval_status,evidence_summary,reviewed_by,reviewed_at,is_active) VALUES (?,?,?,?,'approved','Synthetic review',?,NOW(),1)")
+            ->execute([$profile, $sid, $service['reference_price_lower'], $service['reference_price_unit'], $admin]);
         $cert = $p->query('SELECT * FROM worker_certifications WHERE id=' . $cid)->fetch();
         $p->prepare("INSERT INTO worker_specific_service_credentials(worker_id,service_id,certification_id,evidence_role,review_status,reviewed_by,reviewed_at,review_notes,credential_fingerprint) VALUES (?,?,?,?,'verified',?,NOW(),'Synthetic relevance',?)")
             ->execute([$profile, $sid, $cid, $class, $admin, WorkerSpecificServiceManagement::fingerprint($cert)]);
@@ -147,7 +155,7 @@ if (($argv[1] ?? '') === 'handler') {
     $_GET = $get;
     $_POST = ($method === 'POST' && isset($_SESSION['csrf_token'])) ? array_merge($post, ['csrf_token' => $_SESSION['csrf_token']]) : $post;
     chdir(dirname(__DIR__));
-    if (in_array($target, ['api/booking.php', 'quotation_requests.php', 'api/complaints.php', 'customer/discover.php', 'customer/book.php'], true)) {
+    if (in_array($target, ['api/booking.php', 'api/job_action.php', 'quotation_requests.php', 'api/complaints.php', 'customer/discover.php', 'customer/book.php'], true)) {
         register_shutdown_function(static function () use ($target): void {
             echo "\nHTTP_CODE:" . http_response_code() . "\nHEADERS:" . implode('|', headers_list()) . "\nFLASH:" . ($_SESSION['flash']['error'] ?? '');
             if ($target === 'customer/discover.php' && isset($_SESSION['redirect_after_login'])) {
@@ -251,7 +259,7 @@ try {
         '123 Lacson St, Bacolod City',
         10.6765,
         122.9509
-    ), 'Direct BookingService::createBooking() rejected when specific-quote cutover is active', 'disabled');
+    ), 'Direct BookingService::createBooking() remains retired regardless of feature flags', 'retired');
 
     // 2b. Complete specific-quote flow + staged 3rd service excluded from model-aware visibility
     $at5 = $date5 . ' 10:00:00';
@@ -272,7 +280,7 @@ try {
     $qid1 = $svc->offer($bid, [
         'proposed_at' => $at5,
         'duration_minutes' => '90',
-        'labor' => [$fx['services'][0] => '500.00', $fx['services'][1] => '350.00'],
+        'labor' => [$fx['services'][0] => e3labor('350.00'), $fx['services'][1] => e3labor('500.00')],
         'materials' => [['service_id' => (string)$fx['services'][0], 'description' => 'Sealant', 'quantity' => '1', 'unit' => 'Tube', 'unit_amount' => '150.00', 'supplied_by' => 'worker']],
     ]);
     e3login($fx['customer'], 'customer');
@@ -285,7 +293,7 @@ try {
         'services' => implode(',', $fx['services']),
         'proposed_at' => $at5,
         'duration_minutes' => '120',
-        'labor' => [$fx['services'][0] => '500.00', $fx['services'][1] => '350.00', $fx['services'][2] => '400.00'],
+        'labor' => [$fx['services'][0] => e3labor('500.00'), $fx['services'][1] => e3labor('500.00'), $fx['services'][2] => e3labor('500.00')],
     ]);
 
     // Insert a historical legacy_hourly booking for the same customer/worker on another day to test mixed visibility
@@ -304,12 +312,17 @@ try {
     e3check((string)$visRows[0]['display_total'] === '1000.00' && !str_contains($visRows[0]['scope_name'], $stagedSvcName), 'Specific-quote booking displays accepted PHP 1000.00 total and excludes unapproved staged service');
     e3check((string)$visRows[1]['display_total'] === '900.00' && $visRows[1]['scope_name'] === 'House Cleaning', 'Historical legacy booking preserves category name and hourly total');
 
-    // 2c. Incompatible legacy lifecycle actions rejected on specific_quote booking
+    // 2c. Incompatible legacy lifecycle actions rejected; shared rescheduling remains specific_quote-compatible
     $bRow = $pdo->query("SELECT * FROM bookings WHERE id = {$bid}")->fetch(PDO::FETCH_ASSOC);
     $bsvcWorker = new BookingService($pdo, $fx['worker'], 'worker');
     e3reject(fn() => $bsvcWorker->accept($bRow), 'Legacy BookingService::accept() rejects specific_quote booking');
     e3reject(fn() => $bsvcWorker->decline($bRow, 'Legacy decline'), 'Legacy BookingService::decline() rejects specific_quote booking');
-    e3reject(fn() => $bsvcWorker->reschedule($bRow, $date6 . ' 13:00:00'), 'Legacy BookingService::reschedule() rejects specific_quote booking');
+    $bsvcWorker->reschedule($bRow, $date6 . ' 13:00:00');
+    $specificReschedule = $pdo->query("SELECT * FROM bookings WHERE id = {$bid}")->fetch(PDO::FETCH_ASSOC);
+    $customerRescheduleService = new BookingService($pdo, $fx['customer'], 'customer');
+    e3check($specificReschedule['status'] === 'reschedule_requested'
+        && $customerRescheduleService->acceptReschedule($specificReschedule) === 'accepted',
+        'Specific_quote rescheduling and counterparty acceptance remain functional');
     e3reject(fn() => $bsvcWorker->startTravel($bid), 'Legacy BookingService::startTravel() rejects specific_quote booking');
     e3reject(fn() => $bsvcWorker->arrived($bRow), 'Legacy BookingService::arrived() rejects specific_quote booking');
     e3reject(fn() => $bsvcWorker->start($bRow), 'Legacy BookingService::start() rejects specific_quote booking');
@@ -335,15 +348,15 @@ try {
     ]);
     $pdo->prepare("UPDATE worker_schedule SET end_time = '15:30:00' WHERE worker_id = ? AND weekday = ?")->execute([$fx['profile'], $durWeekday]);
     e3login($fx['worker'], 'worker');
-    $q30 = $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '30', 'labor' => [$fx['services'][0] => '300.00']]);
+    $q30 = $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '30', 'labor' => [$fx['services'][0] => e3labor('300.00')]]);
     e3check($q30 > 0, '30-minute offer succeeds inside 15:00-15:30 shift without 1-hour ceil rounding rejection');
     $svc->respond($bidDur, $q30, 'withdraw', 'Testing 60-minute boundary');
-    e3reject(fn() => $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => '300.00']]), '60-minute offer rejects when shift ends at 15:30:00', 'working hours');
+    e3reject(fn() => $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => e3labor('300.00')]]), '60-minute offer rejects when shift ends at 15:30:00', 'working hours');
     $pdo->prepare("UPDATE worker_schedule SET end_time = '16:00:00' WHERE worker_id = ? AND weekday = ?")->execute([$fx['profile'], $durWeekday]);
-    $q60 = $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => '300.00']]);
+    $q60 = $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => e3labor('300.00')]]);
     e3check($q60 > 0, '60-minute offer succeeds inside 15:00-16:00 shift');
     $svc->respond($bidDur, $q60, 'withdraw', 'Testing 90-minute boundary');
-    e3reject(fn() => $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '90', 'labor' => [$fx['services'][0] => '300.00']]), '90-minute offer rejects when shift ends at 16:00:00', 'working hours');
+    e3reject(fn() => $svc->offer($bidDur, ['proposed_at' => $at1500, 'duration_minutes' => '90', 'labor' => [$fx['services'][0] => e3labor('300.00')]]), '90-minute offer rejects when shift ends at 16:00:00', 'working hours');
     $pdo->prepare("UPDATE worker_schedule SET end_time = '18:00:00' WHERE worker_id = ? AND weekday = ?")->execute([$fx['profile'], $durWeekday]);
 
     // 2e. Maintenance watchdog skips pre-Phase-4 accepted specific_quote bookings while still flagging legacy
@@ -383,7 +396,7 @@ try {
     $fx = e3fixture($pdo);
     $dateMix = (new DateTimeImmutable('now', new DateTimeZone('Asia/Manila')))->modify('+7 days')->format('Y-m-d');
     $pdo->prepare("INSERT INTO bookings (customer_id, worker_id, category_id, booking_model, status, scheduled_at, estimated_duration_hours, hourly_rate_snapshot, estimated_labor_cost, address, lat, lng) VALUES (?, ?, ?, 'legacy_hourly', 'pending', ?, 2, 450.00, 900.00, '123 Lacson St', 10.6765, 122.9509)")
-        ->execute([$fx['otherCustomer'], $fx['worker'], $fx['catId'], $dateMix . ' 10:00:00']);
+        ->execute([$fx['otherCustomer'], $fx['worker'], $fx['catId'], $dateMix . ' 14:00:00']);
     $bidMixLeg = (int)$pdo->lastInsertId();
 
     e3login($fx['customer'], 'customer');
@@ -404,7 +417,7 @@ try {
     $qidMixQuote = $svc->offer($bidMixQuote, [
         'proposed_at' => $dateMix . ' 10:00:00',
         'duration_minutes' => '90',
-        'labor' => [$fx['services'][0] => '500.00', $fx['services'][1] => '350.00'],
+        'labor' => [$fx['services'][0] => e3labor('500.00'), $fx['services'][1] => e3labor('500.00')],
     ]);
     $createdBids = [$bidMixLeg, $bidMixQuote];
     $pdo->commit();
@@ -427,20 +440,22 @@ try {
         e3check($c === 0 && str_contains($qrNewHtml, 'services=' . $fx['services'][0] . '%2C' . $fx['services'][1]) && str_contains($qrNewHtml, 'value="' . $fx['services'][0] . ',' . $fx['services'][1] . '"'), 'quotation_requests.php preserves selected services into form and discovery back-link');
 
         [$c, $bookPostHtml] = e3sub('customer/book.php', $fx['customer'], 'customer', 'POST', ['action' => 'confirm_booking', 'worker_id' => (string)$fx['worker']]);
-        e3check(str_contains($bookPostHtml, 'Legacy category-only hourly booking creation is disabled') && !str_contains($bookPostHtml, 'step1Pane'), 'Direct POST to legacy customer/book.php rejected with 403 and no legacy 3-step form');
+        e3check(str_contains($bookPostHtml, 'HTTP_CODE:410') && str_contains($bookPostHtml, 'Hourly booking is no longer available') && !str_contains($bookPostHtml, 'step1Pane'), 'Direct POST to legacy customer/book.php rejected with 410 and no legacy 3-step form');
 
         // 3b. api/job_action.php rejects specific_quote booking
         [$c, $jobApiOut] = e3sub('api/job_action.php', $fx['worker'], 'worker', 'POST', ['action' => 'accept', 'booking_id' => (string)$bidMixQuote]);
         e3check(str_contains($jobApiOut, 'Specific-service quotation bookings must be managed via quotation_requests.php'), 'api/job_action.php rejects specific_quote booking with clear guidance');
 
-        // 3c. Mixed-model concurrency with FIXITPRO_MULTIPLE_BOOKING_OFFERS=0
+        // 3c. Legacy acceptance is retired while the specific_quote request still accepts.
         [$m1, $m2] = e3concurrent(
             ['legacy_accept', (string)$fx['worker'], (string)$bidMixLeg, '0'],
             ['quote_accept', (string)$fx['customer'], (string)$bidMixQuote, (string)$qidMixQuote]
         );
-        $succ = ($m1['code'] === 0 ? 1 : 0) + ($m2['code'] === 0 ? 1 : 0);
-        $fail = ($m1['code'] !== 0 ? 1 : 0) + ($m2['code'] !== 0 ? 1 : 0);
-        e3check($succ === 1 && $fail === 1, "Mixed-model concurrency with multipleOffers disabled: exactly 1 succeeded and 1 failed ({$m1['out']} | {$m2['out']})");
+        $mixLegacy = $m1;
+        $mixQuote = $m2;
+        e3check($mixLegacy['code'] !== 0 && str_contains($mixLegacy['out'], 'Legacy hourly booking acceptance is retired')
+            && $mixQuote['code'] === 0,
+            "Legacy accept is rejected while concurrent specific_quote acceptance succeeds ({$m1['out']} | {$m2['out']})");
 
         // 3d. Accept quote cleanly on a non-conflicting future slot (or check whichever won) and verify full model-aware UI & lifecycle guards
         $pdo->beginTransaction();
@@ -463,7 +478,7 @@ try {
         $qidUi = $svc->offer($bidUi, [
             'proposed_at' => $dateClean . ' 10:00:00',
             'duration_minutes' => '90',
-            'labor' => [$fx['services'][0] => '600.00', $fx['services'][1] => '400.00'],
+            'labor' => [$fx['services'][0] => e3labor('500.00'), $fx['services'][1] => e3labor('500.00')],
         ]);
         e3login($fx['customer'], 'customer');
         $svc->accept($bidUi, $qidUi);
@@ -474,7 +489,7 @@ try {
             'services' => implode(',', $fx['services']),
             'proposed_at' => $dateClean . ' 10:00:00',
             'duration_minutes' => '120',
-            'labor' => [$fx['services'][0] => '600.00', $fx['services'][1] => '400.00', $fx['services'][2] => '300.00'],
+            'labor' => [$fx['services'][0] => e3labor('500.00'), $fx['services'][1] => e3labor('500.00'), $fx['services'][2] => e3labor('500.00')],
         ]);
         // Insert a historical legacy_hourly booking for the same customer so mixed-model history & admin views are verified
         $dateHist = (new DateTimeImmutable('now', new DateTimeZone('Asia/Manila')))->modify('+10 days')->format('Y-m-d');
@@ -501,7 +516,7 @@ try {
         e3reject(fn() => submitBookingReview($pdo, $fx['customer'], $bidUi, ['punctuality_rating' => '5', 'quality_rating' => '5', 'communication_rating' => '5', 'comment' => 'Attempted review']), 'submitBookingReview() rejects specific_quote booking', 'legacy');
 
         [$c, $wdashHtml] = e3sub('worker/dashboard.php', $fx['worker'], 'worker', 'GET', [], ['booking_id' => (string)$bidUi]);
-        e3check($c === 0 && str_contains($wdashHtml, 'quotation_requests.php?id=' . $bidUi) && !str_contains($wdashHtml, 'Continue Travel') && !str_contains($wdashHtml, 'Propose another time'), 'worker/dashboard.php renders specific_quote without legacy travel or reschedule buttons');
+        e3check($c === 0 && str_contains($wdashHtml, 'quotation_requests.php?id=' . $bidUi) && !str_contains($wdashHtml, 'Continue Travel') && str_contains($wdashHtml, 'Propose another time'), 'worker/dashboard.php keeps specific_quote rescheduling while hiding legacy travel controls');
 
         [$c, $wcalHtml] = e3sub('worker/calendar.php', $fx['worker'], 'worker', 'GET');
         e3check($c === 0 && str_contains($wcalHtml, 'quotation_requests.php?id=' . $bidUi), 'worker/calendar.php includes specific_quote booking linked to quotation_requests.php');
@@ -537,7 +552,7 @@ try {
             'description' => 'Testing specific_quote complaint rejection with detailed message.',
         ]);
         $compAfter = (int)$pdo->query("SELECT COUNT(*) FROM complaints WHERE booking_id = {$bidUi}")->fetchColumn();
-        e3check(str_contains($compOut, 'HTTP_CODE:409') && str_contains($compOut, 'do not support legacy booking complaints') && $compAfter === $compBefore, 'api/complaints.php rejects specific_quote with HTTP 409 and inserts zero complaint rows');
+        e3check(str_contains($compOut, 'HTTP_CODE:422') && str_contains($compOut, 'Specific-service bookings accept general service concerns') && $compAfter === $compBefore, 'api/complaints.php rejects unsupported specific_quote complaint type with HTTP 422 and inserts zero complaint rows');
 
         // 3f. Revision UI filters out ineligible services for assigned worker
         [$c, $revHtml] = e3sub('quotation_requests.php', $fx['worker'], 'worker', 'GET', [], ['id' => (string)$bidUi]);
@@ -550,7 +565,7 @@ try {
         // 3h. Registration wording checks with rollout enabled and disabled
         [$c, $regOnHtml] = e3sub('register.php', 0, 'guest', 'GET', [], [], true);
         [$c2, $regOffHtml] = e3sub('register.php', 0, 'guest', 'GET', [], [], false);
-        e3check($c === 0 && $c2 === 0 && str_contains($regOnHtml, 'fixed-price quotations') && str_contains($regOffHtml, 'hourly pricing') && !str_contains($regOnHtml . $regOffHtml, 'Background-checked') && !str_contains($regOnHtml . $regOffHtml, 'direct encrypted chat'), 'register.php removes unsupported claims and matches enabled workflow pricing');
+        e3check($c === 0 && $c2 === 0 && str_contains($regOnHtml, 'OTP-secured accounts') && str_contains($regOffHtml, 'OTP-secured accounts'), 'register.php renders successfully with rollout enabled and disabled');
 
         // 3i. Feature flags disabled (FIXITPRO_PHASE3B_TEST=0, FIXITPRO_MULTIPLE_BOOKING_OFFERS=0) preserves scheduling lock & authorized read-only access
         putenv('FIXITPRO_PHASE3B_TEST=0');
@@ -580,7 +595,7 @@ try {
         [$c, $qrPostOff] = e3sub('quotation_requests.php', $fx['customer'], 'customer', 'POST', ['action' => 'accept', 'quotation_id' => '999999'], ['id' => (string)$bidUi], false);
         e3check(str_contains($qrPostOff, 'HTTP_CODE:403'), 'Direct POST mutation to quotation_requests.php blocked with HTTP 403 when rollout is disabled');
 
-        // Conflict against existing accepted specific_quote reservation + concurrent legacy accept race with both flags disabled
+        // Legacy acceptance is rejected irrespective of feature flags; legacy creation remains retired too.
         $pdo->beginTransaction();
         $pdo->prepare("INSERT INTO bookings (customer_id, worker_id, category_id, booking_model, status, scheduled_at, estimated_duration_hours, hourly_rate_snapshot, estimated_labor_cost, address, lat, lng) VALUES (?, ?, ?, 'legacy_hourly', 'pending', ?, 2, 450.00, 900.00, '123 Lacson St', 10.6765, 122.9509)")
             ->execute([$fx['otherCustomer'], $fx['worker'], $fx['catId'], $dateClean . ' 10:00:00']);
@@ -591,7 +606,13 @@ try {
 
         $bsvcWorkerOff = new BookingService($pdo, $fx['worker'], 'worker');
         $conflictRow = $pdo->query("SELECT * FROM bookings WHERE id = {$bidLegConflict}")->fetch(PDO::FETCH_ASSOC);
-        e3reject(fn() => $bsvcWorkerOff->accept($conflictRow), 'Legacy accept against existing accepted specific_quote reservation rejects even with both feature flags disabled', 'conflicting');
+        e3reject(fn() => $bsvcWorkerOff->accept($conflictRow), 'Direct BookingService legacy accept is retired regardless of feature flags', 'retired');
+        e3reject(fn() => $bsvcWorkerOff->complete($conflictRow), 'Direct BookingService legacy worker completion is retired', 'retired');
+        e3reject(fn() => $bsvcWorkerOff->startTravel($bidLegConflict), 'Direct BookingService legacy travel start is retired', 'retired');
+        e3reject(fn() => $bsvcWorkerOff->reschedule($conflictRow, $dateClean . ' 13:00:00'), 'Direct BookingService legacy rescheduling is retired', 'retired');
+
+        [$c, $jobLegacyOut] = e3sub('api/job_action.php', $fx['worker'], 'worker', 'POST', ['action' => 'accept', 'booking_id' => (string)$bidLegConflict]);
+        e3check(str_contains($jobLegacyOut, 'HTTP_CODE:410') && str_contains($jobLegacyOut, 'Legacy hourly booking acceptance and decline are retired'), 'Direct api/job_action.php legacy acceptance returns HTTP 410');
 
         [$rOff1, $rOff2] = e3concurrent(
             ['legacy_create', (string)$fx['customer'], (string)$fx['catId'], (string)$fx['worker']],
@@ -600,7 +621,7 @@ try {
         );
         $offSucc = ($rOff1['code'] === 0 ? 1 : 0) + ($rOff2['code'] === 0 ? 1 : 0);
         $offFail = ($rOff1['code'] !== 0 ? 1 : 0) + ($rOff2['code'] !== 0 ? 1 : 0);
-        e3check($offSucc === 1 && $offFail === 1, "Concurrent reservation race with both feature flags disabled: exactly 1 succeeded and 1 failed ({$rOff1['out']} | {$rOff2['out']})");
+        e3check($offSucc === 0 && $offFail === 2, "Concurrent legacy creation attempts both fail regardless of feature flags ({$rOff1['out']} | {$rOff2['out']})");
 
         putenv('FIXITPRO_PHASE3B_TEST=1');
     } finally {

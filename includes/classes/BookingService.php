@@ -14,6 +14,28 @@ require_once __DIR__ . '/ScopeReviewService.php';
 class BookingService {
     use BookingCancellationActions;
 
+    private function rejectRetiredBookingForActor(int $bookingId, string $actorRole, string $operation, string $authorizationError): void {
+        if ($this->role !== $actorRole) {
+            throw new DomainException($authorizationError, 403);
+        }
+        $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=?');
+        $stmt->execute([$bookingId]);
+        $booking = $stmt->fetch(PDO::FETCH_ASSOC);
+        $ownerColumn = $actorRole === ROLE_CUSTOMER ? 'customer_id' : 'worker_id';
+        if (!$booking || (int)$booking[$ownerColumn] !== $this->userId) {
+            throw new DomainException($authorizationError, 403);
+        }
+        assertLegacyBookingModel($booking);
+        $this->assertLegacyLifecycleRetired($booking, $operation);
+        throw new LogicException('The legacy lifecycle retirement guard did not reject the booking.');
+    }
+
+    private function assertLegacyLifecycleRetired(array $booking, string $operation): void {
+        if (($booking['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly') {
+            throw new DomainException('Legacy hourly booking ' . $operation . ' is retired. Historical records remain available for review.', 410);
+        }
+    }
+
     public const STATUS_PENDING              = 'pending';
     public const STATUS_ACCEPTED             = 'accepted';
     public const STATUS_ARRIVED              = 'arrived';
@@ -315,41 +337,12 @@ class BookingService {
         ];
     }
 
-    /** Serialize retries before validating appointment availability or uploading files. */
+    /** Retired retry entry point retained as a fail-closed public service boundary. */
     public function createBookingOnce(int $customerId, string $key, string $fingerprint, callable $create): array {
-        if ($this->pdo->inTransaction()) {
-            throw new LogicException('Booking retries require an independent transaction.');
-        }
-
-        $lockName = 'booking-request:' . substr(hash('sha256', DB_NAME . ':' . $customerId . ':' . $key), 0, 48);
-        $lock = $this->pdo->prepare('SELECT GET_LOCK(?, 5)');
-        $lock->execute([$lockName]);
-        if ((int)$lock->fetchColumn() !== 1) {
-            throw new DomainException('This booking request is still processing. Please retry shortly.');
-        }
-        try {
-            $query = $this->pdo->prepare('SELECT id, request_fingerprint FROM bookings WHERE customer_id = ? AND request_key = ?');
-            $query->execute([$customerId, $key]);
-            $existing = $query->fetch();
-            if ($existing) {
-                if (!hash_equals($existing['request_fingerprint'], $fingerprint)) {
-                    throw new DomainException('This booking form was already submitted with different details. Open a new booking form and try again.', 409);
-                }
-                return ['booking_id' => (int)$existing['id'], 'replayed' => true];
-            }
-            return $create();
-        } finally {
-            $this->pdo->prepare('SELECT RELEASE_LOCK(?)')->execute([$lockName]);
-        }
+        throw new DomainException('Legacy category-only hourly booking creation is retired. Use specific-service discovery and quotation requests.', 403);
     }
 
-    /**
-     * Concurrency-safe booking creation using ACID transactions and row locking.
-     *
-     * @param bool $isAdvanceBooking  true when the worker was offline at submission time.
-     *                                Skips the is_available check; verifies accepts_advance_booking;
-     *                                enforces date >= tomorrow.
-     */
+    /** Retired category-only booking entry point retained for fail-closed compatibility. */
     public function createBooking(
         int $customerId,
         int $workerId,
@@ -367,431 +360,26 @@ class BookingService {
         ?string $requestFingerprint = null,
         array $policyAgreement = []
     ): array {
-        if (BookingPricing::specificQuoteEnabled($this->pdo)) {
-            throw new DomainException('Legacy category-only hourly booking creation is disabled. Use specific-service discovery and quotation requests.', 403);
-        }
-        $policy = BookingCancellation::enrollment($this->pdo);
-        if ($policy) {
-            BookingCancellation::validateAgreement($policyAgreement, $policy['version']);
-            if ($requestKey === null) throw new DomainException(BookingCancellation::AGREEMENT_REQUIRED, 422);
-        } elseif (isset($policyAgreement['cancellation_policy_version'])) {
-            throw new DomainException(BookingCancellation::POLICY_CHANGED, 422);
-        }
-        $estimatedDuration = BookingPricing::estimatedDuration($estimatedDuration);
-        if (!$customerId || !$workerId || !$categoryId) {
-            throw new InvalidArgumentException("Missing customer, worker, or service category.");
-        }
-        if ($this->role === 'customer') {
-            if ($customerId !== $this->userId) {
-                throw new DomainException('The booking customer does not match the authenticated account.', 403);
-            }
-            assertCustomerProfileAddressComplete($this->pdo, $customerId);
-        require_once __DIR__.'/../customer_declarations.php';
-        assertCustomerDeclarations($this->pdo,$customerId);
-        }
-
-        $description = trim($description);
-        $address     = trim($address);
-
-        $descWordCount = self::countWords($description);
-        if ($descWordCount < self::MIN_DESCRIPTION_WORDS) {
-            $needed = self::MIN_DESCRIPTION_WORDS - $descWordCount;
-            $msg = $descWordCount === 0
-                ? "Please provide a detailed job description of at least " . self::MIN_DESCRIPTION_WORDS . " words."
-                : "Please add at least {$needed} more word" . ($needed === 1 ? '' : 's') . " to your job description (minimum " . self::MIN_DESCRIPTION_WORDS . " words).";
-            throw new InvalidArgumentException($msg);
-        }
-        $scopeScreen = ScopeReviewService::screen($this->pdo, $categoryId, $description);
-        ScopeReviewService::assertAllowed($scopeScreen);
-        if (empty($address)) {
-            throw new InvalidArgumentException("Please provide a complete service address.");
-        }
-
-        $scheduledTimestamp = strtotime($scheduledAt);
-        if (!$scheduledTimestamp) {
-            throw new InvalidArgumentException("Invalid date and time selected.");
-        }
-
-        if (($lat === null) !== ($lng === null)) {
-            throw new InvalidArgumentException('The service location must include both latitude and longitude.');
-        }
-
-        // New customer bookings require a confirmed pin. Existing address-only records
-        // and their lifecycle remain supported; request text grants no exemptions.
-        if ($this->role === 'customer') {
-            if (!serviceCoordinatesValid($lat, $lng) || !isWithinBacolodBoundary($lat, $lng)) {
-                throw new InvalidArgumentException('A confirmed map pin within Bacolod City is required for your booking address.');
-            }
-            if (!$destinationConfirmed) {
-                throw new InvalidArgumentException('Please confirm that the map pin is the exact service destination.');
-            }
-        }
-
-        if ($lat === null && $lng === null && !isDeclaredBacolodAddress($address)) {
-            throw new InvalidArgumentException('Provide a Bacolod City street and barangay, or a valid service-location pin.');
-        }
-        // Verify Bacolod Boundary
-        if ($lat !== null && $lng !== null) {
-            if (!isWithinBacolodBoundary($lat, $lng)) {
-                throw new InvalidArgumentException("The requested booking location is outside the Bacolod City service boundary. FixItPro exclusively serves Bacolod City.");
-            }
-        }
-
-        $addrParts = array_map('trim', explode(',', $address));
-        if (count($addrParts) >= 3 && end($addrParts) === 'Bacolod City') {
-            $addrBarangay = $addrParts[count($addrParts) - 2];
-            $streetPart = $addrParts[0];
-            $landmarkPart = count($addrParts) >= 4 ? $addrParts[1] : null;
-            $qualityError = validateBookingAddressQuality($streetPart, $landmarkPart);
-            if ($qualityError !== null) {
-                throw new InvalidArgumentException($qualityError);
-            }
-            if ($lat !== null && $lng !== null) {
-                assertAddressBarangayPinConsistency($addrBarangay, $lat, $lng);
-            }
-        }
-
-        // Verify Worker
-        $wStmt = $this->pdo->prepare("
-            SELECT u.id, u.is_verified, u.email_verified_at
-            FROM users u
-            JOIN worker_profiles wp ON wp.user_id = u.id
-            WHERE u.id = ? AND u.role = 'worker' AND u.is_active = 1
-        ");
-        $wStmt->execute([$workerId]);
-        $worker = $wStmt->fetch();
-        if (!$worker || !$worker['is_verified'] || empty($worker['email_verified_at'])) {
-            throw new Exception("The selected worker is not verified or cannot accept bookings.");
-        }
-
-        // Handle Optional Job Photo Upload
-        $jobPhotoPath = null;
-        if ($photoFile !== null && ($photoFile['error'] ?? null) !== UPLOAD_ERR_NO_FILE) {
-            // Preserve the original exception type for safe boundary handling.
-            $jobPhotoPath = handleSecureUpload($photoFile, 'jobs', ['image/jpeg', 'image/png', 'image/webp']);
-        }
-
-        $combinedNotes = $description;
-
-        // ── Transaction with Pessimistic Row Locking (FOR UPDATE) ──
-        $ownsTx = !$this->pdo->inTransaction();
-        if ($ownsTx) {
-            $this->pdo->beginTransaction();
-        }
-        try {
-            $this->lockSchedulingRow();
-            $workerLock = $this->pdo->prepare('SELECT id, is_available, accepts_advance_booking, hourly_rate, minimum_billable_hours, service_radius_km, service_lat, service_lng, lat, lng FROM worker_profiles WHERE user_id = ? FOR UPDATE');
-            $workerLock->execute([$workerId]);
-            $lockedWorker = $workerLock->fetch();
-            if (!$lockedWorker) {
-                throw new Exception('The selected worker is no longer available for booking.');
-            }
-
-            // Category-Level Worker Eligibility Gate
-            if (!function_exists('workerEligibilitySchemaReady')) {
-                require_once __DIR__ . '/../worker_profile_workflows.php';
-            }
-            if (workerEligibilitySchemaReady($this->pdo)) {
-                require_once __DIR__ . '/WorkerCategoryEligibilityService.php';
-                $serviceDate = substr($scheduledAt, 0, 10);
-                $eligibilityService = new WorkerCategoryEligibilityService($this->pdo);
-                $eval = $eligibilityService->evaluateCategoryEligibility((int)$lockedWorker['id'], $categoryId, $serviceDate);
-                if (!$eval['eligible']) {
-                    throw new DomainException("This worker is not currently eligible for {$eval['category_name']}. Reason: {$eval['reason']}", 422);
-                }
-            }
-
-            // Restrict CUSTOMER if their booking privileges are suspended due to 3 or more upheld complaints
-            $custRestrStmt = $this->pdo->prepare("SELECT booking_restricted_until FROM users WHERE id = ?");
-            $custRestrStmt->execute([$customerId]);
-            $restrictedUntil = $custRestrStmt->fetchColumn();
-            if ($restrictedUntil && strtotime($restrictedUntil) > time()) {
-                $untilFormatted = date('F j, Y, g:i A', strtotime($restrictedUntil));
-                throw new Exception("Your booking privileges are temporarily suspended until {$untilFormatted} due to upheld disputes against your account. Please contact customer support if you believe this is in error.");
-            }
-
-            if (BookingPricing::specificQuoteEnabled($this->pdo)) {
-                throw new DomainException('Legacy category-only hourly booking creation is disabled. Use specific-service discovery and quotation requests.', 403);
-            }
-            $serviceRateStmt = $this->pdo->prepare("SELECT ws.hourly_rate FROM worker_services ws JOIN categories c ON c.id=ws.category_id AND c.is_active=1 WHERE ws.worker_id=? AND ws.category_id=? AND ws.status='eligible' FOR UPDATE");
-            $serviceRateStmt->execute([(int)$lockedWorker['id'],$categoryId]);
-            $serviceRate = $serviceRateStmt->fetchColumn();
-            if ($serviceRate === false || (float)$serviceRate <= 0) throw new DomainException('This worker does not offer the selected eligible service at a valid rate.', 422);
-            $minimumHours = BookingPricing::minimumDuration($lockedWorker['minimum_billable_hours']);
-            $bookingPrice = BookingPricing::laborCost($serviceRate, $estimatedDuration, $minimumHours);
-            BookingPricing::assertLegacyPriceWithinCatalog($this->pdo, $categoryId, $serviceRate, $bookingPrice);
-            $isAdvanceBooking = !(bool)$lockedWorker['is_available'];
-            $pendingExpiryHours = defined('BOOKING_REQUEST_EXPIRY_HOURS') ? BOOKING_REQUEST_EXPIRY_HOURS : 24;
-            $pendingExpiresAt = date('Y-m-d H:i:s', min(time() + $pendingExpiryHours * 3600, $scheduledTimestamp));
-
-            // Shared Appointment Validator re-check under lock
-            $validator = new AppointmentValidator($this->pdo);
-            $validation = $validator->validateAppointment($workerId, $scheduledAt, [
-                'for_update' => true,
-                'customer_id' => $customerId,
-                'estimated_duration_hours' => $estimatedDuration,
-                'category_id' => $categoryId,
-                'lat'         => $lat,
-                'lng'         => $lng,
-            ]);
-            if (!$validation['valid']) {
-                throw new Exception($validation['reason']);
-            }
-
-            // The worker-profile lock serializes booking writes; the shared validator
-            // applies the same active-reservation rules as slot availability.
-            $ins = $this->pdo->prepare("
-                INSERT INTO bookings
-                    (customer_id, worker_id, category_id, scheduled_at, pending_expires_at, address, lat, lng, notes, job_photo, status, is_advance_booking, total_price, duration_hours, hourly_rate_snapshot, minimum_billable_hours_snapshot, estimated_duration_hours, estimated_labor_cost, pricing_method, destination_confirmed)
-                VALUES 
-                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, NULL, NULL, ?, ?, ?, ?, 'hourly', ?)
-            ");
-            $ins->execute([
-                $customerId,
-                $workerId,
-                $categoryId,
-                $scheduledAt,
-                $pendingExpiresAt,
-                $address,
-                $lat,
-                $lng,
-                $combinedNotes,
-                $jobPhotoPath,
-                $isAdvanceBooking ? 1 : 0,
-                $serviceRate,
-                $minimumHours,
-                $estimatedDuration,
-                $bookingPrice,
-                $destinationConfirmed && ArrivalPolicy::coordinates($lat, $lng) ? 1 : 0,
-            ]);
-            $newBookingId = (int)$this->pdo->lastInsertId();
-            ScopeReviewService::flagAmbiguousBooking($this->pdo, $newBookingId, $scopeScreen, $customerId, 'customer');
-            if ($policy) {
-                $this->pdo->prepare('UPDATE bookings SET cancellation_policy_version=? WHERE id=?')->execute([$policy['version'], $newBookingId]);
-                BookingCancellation::acknowledge($this->pdo, $policy, $customerId, 'customer', $newBookingId);
-            }
-            if ($requestKey !== null) {
-                $receipt = $this->pdo->prepare('UPDATE bookings SET request_key = ?, request_fingerprint = ? WHERE id = ?');
-                $receipt->execute([$requestKey, $requestFingerprint, $newBookingId]);
-            }
-
-            $history = $this->pdo->prepare('INSERT INTO booking_status_history (booking_id,from_status,to_status,changed_by,actor_role,reason) VALUES (?,NULL,?,?,?,?)');
-            $history->execute([$newBookingId, 'pending', $customerId, $this->role, $isAdvanceBooking ? 'Advance booking request submitted (worker was offline).' : 'Booking request submitted.']);
-
-            // 4. Notify Worker
-            $custStmt = $this->pdo->prepare("SELECT name FROM users WHERE id=?");
-            $custStmt->execute([$customerId]);
-            $custName = $custStmt->fetchColumn() ?: 'A customer';
-            $workerStmt = $this->pdo->prepare('SELECT name FROM users WHERE id=?');
-            $workerStmt->execute([$workerId]);
-            $workerName = $workerStmt->fetchColumn() ?: 'your selected worker';
-
-            $svcStmt = $this->pdo->prepare('SELECT name FROM categories WHERE id = ?');
-            $svcStmt->execute([$categoryId]);
-            $serviceName = $svcStmt->fetchColumn() ?: 'Home Service';
-
-            if ($isAdvanceBooking) {
-                // Advance booking notification — worker was offline at submission
-                $this->notify(
-                    $workerId,
-                    'New Advance Booking Request',
-                    "$custName requested $serviceName: \"" . mb_substr($description, 0, 160) . "\" at $address on " . date('M d, g:i A', $scheduledTimestamp) . ". Log in to accept or decline.",
-                    'booking',
-                    "booking:$newBookingId:pending:$workerId", $policy !== null
-                );
-                $this->notify(
-                    $customerId,
-                    'Advance Booking Request Submitted',
-                    "Your advance booking request was sent to $workerName. They are currently offline and will confirm when they log back in. You can track the status in Booking History.",
-                    'booking',
-                    "booking:$newBookingId:pending:$customerId", $policy !== null
-                );
-            } else {
-                $this->notify(
-                    $workerId,
-                    'New Booking Request',
-                    "$custName requested $serviceName: \"" . mb_substr($description, 0, 160) . "\" at $address on " . date('M d, g:i A', $scheduledTimestamp),
-                    'booking',
-                    "booking:$newBookingId:pending:$workerId", $policy !== null
-                );
-                $this->notify(
-                    $customerId,
-                    'Booking Request Submitted',
-                    'Your request was sent to ' . $workerName . ' for review. You can track updates in Booking History.',
-                    'booking',
-                    "booking:$newBookingId:pending:$customerId", $policy !== null
-                );
-            }
-
-            if ($ownsTx && $this->pdo->inTransaction()) {
-                $this->pdo->commit();
-            }
-
-            return [
-                'success'            => true,
-                'booking_id'         => $newBookingId,
-                'scheduled_at'       => $scheduledAt,
-                'job_photo'          => $jobPhotoPath,
-                'is_advance_booking' => $isAdvanceBooking,
-            ];
-        } catch (Throwable $e) {
-            if ($ownsTx && $this->pdo->inTransaction()) {
-                $this->pdo->rollBack();
-            }
-            if ($jobPhotoPath !== null) {
-                $uploadPath = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR
-                    . str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $jobPhotoPath);
-                if (is_file($uploadPath)) {
-                    unlink($uploadPath);
-                }
-            }
-            throw $e;
-        }
+        throw new DomainException('Legacy category-only hourly booking creation is retired. Use specific-service discovery and quotation requests.', 403);
     }
 
     /** Server-owned clock; overridden only by deterministic test subclasses. */
     protected function acceptanceNow(): int { return time(); }
 
-    private function assertAcceptanceTime(array $booking): void {
-        $now = $this->acceptanceNow();
-        if (AppointmentValidator::isPendingSlaExpired($booking, $now)) {
-            throw new DomainException('This booking request has expired and can no longer be accepted.');
-        }
-        $start = strtotime((string)$booking['scheduled_at']);
-        if ($start === false || $start <= $now) {
-            throw new DomainException('The scheduled appointment has already started.');
-        }
-    }
-
     public function accept(array $booking, array $policyAgreement = []): string {
         if ($this->role !== ROLE_WORKER || (int)($booking['worker_id'] ?? 0) !== $this->userId) {
-            throw new DomainException('You are not authorized to accept this booking.');
+            throw new DomainException('You are not authorized to accept this booking.', 403);
         }
-        $owner = $this->pdo->prepare('SELECT worker_id FROM bookings WHERE id=?');
-        $owner->execute([(int)($booking['id'] ?? 0)]);
-        if ((int)$owner->fetchColumn() !== $this->userId) {
-            throw new DomainException('You are not authorized to accept this booking.');
-        }
-        return $this->scheduleAtomically(function () use ($booking, $policyAgreement): string {
-            // 1. Lock worker profile FOR UPDATE
-            $wLock = $this->pdo->prepare('SELECT id, is_available, accepts_advance_booking FROM worker_profiles WHERE user_id = ? FOR UPDATE');
-            $wLock->execute([(int)$booking['worker_id']]);
-            $worker = $wLock->fetch();
-            if (!$worker) {
-                throw new DomainException('Worker profile is unavailable.');
-            }
-
-            // 2. Lock booking row FOR UPDATE
-            $bLock = $this->pdo->prepare('SELECT * FROM bookings WHERE id = ? FOR UPDATE');
-            $bLock->execute([(int)$booking['id']]);
-            $currentBooking = $bLock->fetch();
-            if($currentBooking)assertLegacyBookingModel($currentBooking);
-            if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) {
-                throw new DomainException('You are not authorized to accept this booking.');
-            }
-            if ($currentBooking['status'] !== 'pending') {
-                $message = match ($currentBooking['status']) {
-                    'accepted' => 'This booking has already been accepted.',
-                    'declined' => 'This booking has been declined and cannot be accepted.',
-                    'cancelled' => 'This booking has been cancelled and cannot be accepted.',
-                    default => 'This booking is no longer pending.',
-                };
-                throw new DomainException($message);
-            }
-
-            // Check if request has expired
-            $this->assertAcceptanceTime($currentBooking);
-            $account = $this->pdo->prepare("SELECT is_active,is_verified,email_verified_at,role FROM users WHERE id=? LOCK IN SHARE MODE");
-            $account->execute([$this->userId]);
-            $actor = $account->fetch();
-            if (!$actor || !$actor['is_active'] || $actor['role'] !== ROLE_WORKER) {
-                throw new DomainException('Your worker account is inactive or unavailable.');
-            }
-            if (!$actor['is_verified'] || empty($actor['email_verified_at'])) {
-                throw new DomainException('Your worker account must be email-verified and approved before accepting bookings.');
-            }
-
-            // Recheck Category-Level Worker Eligibility for the Scheduled Appointment Date
-            if (!function_exists('workerEligibilitySchemaReady')) {
-                require_once __DIR__ . '/../worker_profile_workflows.php';
-            }
-            if (workerEligibilitySchemaReady($this->pdo)) {
-                require_once __DIR__ . '/WorkerCategoryEligibilityService.php';
-                $serviceDate = substr((string)$currentBooking['scheduled_at'], 0, 10);
-                $clockCallable = fn(): DateTimeImmutable => (new DateTimeImmutable('@' . $this->acceptanceNow()))->setTimezone(new DateTimeZone('Asia/Manila'));
-                $eligibilityService = new WorkerCategoryEligibilityService($this->pdo, $clockCallable);
-                $eval = $eligibilityService->evaluateCategoryEligibility((int)$worker['id'], (int)$currentBooking['category_id'], $serviceDate);
-                if (!$eval['eligible']) {
-                    throw new DomainException("Cannot accept booking: You are no longer eligible for {$eval['category_name']} ({$eval['reason']}).", 422);
-                }
-            }
-
-            // Validate appointment availability excluding this booking
-            $validator = new AppointmentValidator($this->pdo, fn(): int => $this->acceptanceNow());
-            $res = $validator->validateAppointment((int)$currentBooking['worker_id'], $currentBooking['scheduled_at'], [
-                'for_update' => true,
-                'context' => 'acceptance',
-                'exclude_booking_id' => (int)$currentBooking['id'],
-                'estimated_duration_hours' => (int)BookingPricing::reservationHours($currentBooking),
-                'customer_id'        => (int)$currentBooking['customer_id'],
-                'category_id'        => (int)$currentBooking['category_id'],
-                'lat'                => $currentBooking['lat'] !== null ? (float)$currentBooking['lat'] : null,
-                'lng'                => $currentBooking['lng'] !== null ? (float)$currentBooking['lng'] : null,
-            ]);
-            if (!$res['valid']) {
-                throw new DomainException('Cannot accept booking: ' . $res['reason']);
-            }
-
-            $version = $currentBooking['cancellation_policy_version'] ?? null;
-            if ($version !== null && !BookingCancellation::workerAcknowledged($this->pdo, $this->userId, $version)) {
-                BookingCancellation::validateAgreement($policyAgreement, $version);
-                $policy = BookingCancellation::policy($this->pdo, $version);
-                if (!$policy) throw new RuntimeException('Booking cancellation policy is unavailable.');
-                BookingCancellation::acknowledge($this->pdo, $policy, $this->userId, 'worker', (int)$currentBooking['id']);
-            }
-            $newStatus = 'accepted';
-            $this->assertAcceptanceTime($currentBooking);
-            $this->updateStatus($currentBooking['id'], $newStatus, $currentBooking['status']);
-            $this->closeConflictingOffers($currentBooking);
-            $this->notify($currentBooking['customer_id'], 'Booking Accepted', 'Your worker accepted the request. Keep the scheduled time available and use Track for appointment updates.', 'booking', 'booking:' . $currentBooking['id'] . ':accepted:' . $currentBooking['customer_id'], $version !== null);
-            return $newStatus;
-        });
+        $this->rejectRetiredBookingForActor((int)($booking['id'] ?? 0), ROLE_WORKER, 'acceptance', 'You are not authorized to accept this booking.');
+        throw new LogicException('The retired legacy acceptance guard did not reject the booking.');
     }
 
     public function decline(array $booking, string $reason): string {
         if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
             throw new DomainException('Specific-service quotation bookings must be declined through quotation_requests.php.');
         }
-        return $this->atomically(function () use ($booking, $reason): string {
-        $booking = $this->lockBookingForUpdate((int)$booking['id']);
-        if (!$booking || (int)$booking['worker_id'] !== $this->userId || $this->role !== ROLE_WORKER) {
-            throw new Exception('Only the assigned worker may decline this booking.');
-        }
-        if ($booking['status'] !== 'pending') {
-            throw new Exception("Only pending bookings can be declined.");
-        }
-        if (AppointmentValidator::isPendingSlaExpired($booking)) {
-            throw new Exception('This booking request has expired and can no longer be declined.');
-        }
-        $reason = trim($reason);
-        if ($reason === '') {
-            throw new Exception("A reason is required to decline a booking.");
-        }
-
-        $newStatus = self::STATUS_DECLINED;
-        $msg = 'Sorry, the worker is unavailable. Please try another worker.';
-        
-        if ($reason) {
-            $msg = 'Worker declined: "' . mb_substr($reason, 0, 100) . '"';
-            $existingNotes = $booking['notes'] ? $booking['notes'] . "\n\n" : "";
-            $stmt = $this->pdo->prepare("UPDATE bookings SET notes=? WHERE id=?");
-            $stmt->execute([$existingNotes . "Declined Reason: " . $reason, $booking['id']]);
-        }
-
-        $this->updateStatus($booking['id'], $newStatus, $booking['status'], $reason);
-        $this->notify($booking['customer_id'], 'Booking Declined', $msg . ' You can submit a new request with another available worker.', 'booking', 'booking:' . $booking['id'] . ':declined:' . $booking['customer_id'], BookingCancellation::isGoverned($booking));
-        return $newStatus;
-        });
+        $this->rejectRetiredBookingForActor((int)($booking['id'] ?? 0), ROLE_WORKER, 'decline', 'Only the assigned worker may decline a booking.');
+        throw new LogicException('The retired legacy decline guard did not reject the booking.');
     }
 
     public function cancel(array $booking, string $reason = '', string $requestKey = ''): string {
@@ -1048,6 +636,7 @@ class BookingService {
                 || (int)$currentBooking[$this->role . '_id'] !== $this->userId) {
                 throw new DomainException('Booking not found or access denied.', 403);
             }
+            $this->assertLegacyLifecycleRetired($currentBooking, 'rescheduling');
             if (!$currentBooking || $currentBooking['status'] !== 'accepted') {
                 throw new Exception("Only accepted bookings can be rescheduled.");
             }
@@ -1165,6 +754,7 @@ class BookingService {
                 || (int)$currentBooking[$this->role . '_id'] !== $this->userId) {
                 throw new DomainException('Booking not found or access denied.', 403);
             }
+            $this->assertLegacyLifecycleRetired($currentBooking, 'reschedule response');
             if ($currentBooking['status'] !== 'reschedule_requested') {
                 throw new Exception("No reschedule request to accept.");
             }
@@ -1270,6 +860,7 @@ class BookingService {
                 || (int)$currentBooking[$this->role . '_id'] !== $this->userId) {
                 throw new DomainException('Booking not found or access denied.', 403);
             }
+            $this->assertLegacyLifecycleRetired($currentBooking, 'reschedule response');
             if ($currentBooking['status'] !== 'reschedule_requested') {
                 throw new Exception("No reschedule request to reject.");
             }
@@ -1536,214 +1127,30 @@ class BookingService {
     protected function travelNowMilliseconds(): int { return (int)round(microtime(true) * 1000); }
 
     public function startTravel(int $bookingId): string {
-        if ($this->role !== ROLE_WORKER) throw new DomainException('Only the assigned worker may start travel.');
-        return $this->atomically(function () use ($bookingId): string {
-            $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
-            $workerLock->execute([$this->userId]);
-            if (!$workerLock->fetchColumn()) {
-                throw new DomainException('Worker profile is unavailable.');
-            }
-            $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
-            $stmt->execute([$bookingId]);
-            $booking = $stmt->fetch();
-            if($booking)assertLegacyBookingModel($booking);
-            if (!$booking || (int)$booking['worker_id'] !== $this->userId) {
-                throw new DomainException('You are not authorized to start travel for this booking.');
-            }
-            $account = $this->pdo->prepare("SELECT is_active,is_verified,email_verified_at,role FROM users WHERE id=? LOCK IN SHARE MODE");
-            $account->execute([$this->userId]); $actor = $account->fetch();
-            if (!$actor || !$actor['is_active'] || $actor['role'] !== ROLE_WORKER || !$actor['is_verified'] || empty($actor['email_verified_at'])) {
-                throw new DomainException('An active, email-verified and approved worker account is required to start travel.');
-            }
-            BookingCancellation::assertNotHeld($this->pdo, $booking);
-            $startedAtMs = $this->travelNowMilliseconds();
-            $eligibility = TravelEligibility::evaluate($booking, intdiv($startedAtMs, 1000));
-            if (!$eligibility['can_start']) throw new DomainException($eligibility['reason']);
-            if ($booking['travel_started_at_ms'] !== null) throw new DomainException('A travel session is already recorded. Its incomplete state needs review before another travel start.');
-            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, $bookingId);
-            $stamp = (new DateTimeImmutable('@'.intdiv($startedAtMs, 1000)))->setTimezone(new DateTimeZone('Asia/Manila'))->format('Y-m-d H:i:s').sprintf('.%03d', $startedAtMs % 1000);
-            $update = $this->pdo->prepare('UPDATE bookings SET travel_started_at=?, travel_started_at_ms=?, updated_at=NOW() WHERE id=? AND status=? AND travel_started_at IS NULL AND travel_started_at_ms IS NULL AND proposed_time IS NULL');
-            $update->execute([$stamp, $startedAtMs, $bookingId, self::STATUS_ACCEPTED]);
-            if ($update->rowCount() !== 1) throw new DomainException('Travel state changed. Please refresh this booking.');
-            $history = $this->pdo->prepare('INSERT INTO booking_status_history (booking_id,from_status,to_status,changed_by,actor_role,reason) VALUES (?,?,?,?,?,?)');
-            $history->execute([$bookingId, self::STATUS_ACCEPTED, self::STATUS_ACCEPTED, $this->userId, $this->role, 'Worker explicitly started travelling; customer tracking enabled.']);
-            $this->notify((int)$booking['customer_id'], 'Worker En Route', 'Your worker started travelling to your appointment. Booking-specific live tracking is now available.', 'booking', 'booking:' . $bookingId . ':travel_started:' . $booking['customer_id'], BookingCancellation::isGoverned($booking));
-            return 'en_route';
-        });
+        $this->rejectRetiredBookingForActor($bookingId, ROLE_WORKER, 'travel', 'Only the assigned worker may start travel.');
+        throw new LogicException('The retired legacy travel guard did not reject the booking.');
     }
 
     protected function arrivalNowMilliseconds(): int {
         return (int)floor(microtime(true) * 1000);
     }
 
-    private function requireArrivalActor(string $role): void {
-        $stmt = $this->pdo->prepare('SELECT role,is_active,is_verified,email_verified_at FROM users WHERE id=? LOCK IN SHARE MODE');
-        $stmt->execute([$this->userId]);
-        $user = $stmt->fetch();
-        if ($this->role !== $role || !$user || $user['role'] !== $role || !(bool)$user['is_active']) {
-            throw new DomainException('An active authorized account is required for this action.');
-        }
-        if ($role === 'worker' && (empty($user['is_verified']) || empty($user['email_verified_at']))) {
-            throw new DomainException('Worker approval and email verification are required.');
-        }
-    }
-
-    private function requireArrivalTravel(array $booking): void {
-        if ($booking['status'] !== self::STATUS_ACCEPTED || empty($booking['travel_started_at'])
-            || empty($booking['travel_started_at_ms']) || !empty($booking['proposed_time'])) {
-            throw new DomainException('Arrival requires an accepted booking with authorized active travel and no pending reschedule.');
-        }
-    }
-
     public function arrived(array $booking): string {
         if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
             throw new DomainException('Specific-service quotation bookings cannot enter legacy arrival before Phase 4/5.');
         }
-        return $this->atomically(function () use ($booking): string {
-            if ($this->role !== 'worker') {
-                throw new DomainException('Only the assigned worker may report arrival.');
-            }
-            $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
-            $workerLock->execute([$this->userId]);
-            if (!$workerLock->fetchColumn()) {
-                throw new DomainException('Worker profile not found.');
-            }
-            $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
-            $stmt->execute([(int)$booking['id']]);
-            $currentBooking = $stmt->fetch();
-            if($currentBooking)assertLegacyBookingModel($currentBooking);
-            if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) {
-                throw new DomainException('This is not your booking.');
-            }
-            $this->requireArrivalActor('worker');
-            BookingCancellation::assertNotHeld($this->pdo, $currentBooking);
-            $this->requireArrivalTravel($currentBooking);
-            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, (int)$currentBooking['id']);
-            $releaseEpoch = BookingCancellation::releaseEpoch($this->pdo, $currentBooking, true);
-            $fixStmt = $this->pdo->prepare('SELECT worker_locations.*, UNIX_TIMESTAMP(updated_at) AS received_at_seconds FROM worker_locations WHERE worker_id=? FOR UPDATE');
-            $fixStmt->execute([$this->userId]);
-            $fix = $fixStmt->fetch() ?: null;
-            if ($fix && (int)$fix['fix_timestamp_ms'] <= $releaseEpoch) $fix = null;
-            $evidence = ArrivalPolicy::gpsEvidence($currentBooking, $fix, $this->arrivalNowMilliseconds());
-            $update = $this->pdo->prepare("UPDATE bookings SET status='arrived', arrival_method='gps', arrival_verified_at=NOW(), arrival_lat=?, arrival_lng=?, arrival_accuracy_m=?, arrival_distance_m=?, updated_at=NOW() WHERE id=? AND status='accepted'");
-            $update->execute([$evidence['lat'], $evidence['lng'], $evidence['accuracy'], $evidence['distance'], (int)$currentBooking['id']]);
-            if ($update->rowCount() !== 1) {
-                throw new DomainException('This booking was already updated. Refresh and check its current status.');
-            }
-            $bookingId = (int)$currentBooking['id'];
-            $customerId = (int)$currentBooking['customer_id'];
-            $this->recordStatusHistory($bookingId, self::STATUS_ACCEPTED, self::STATUS_ARRIVED, 'Arrival GPS-verified against the confirmed service destination using fresh travel-session evidence.');
-            $this->closePendingArrivalRequests($bookingId, 'Superseded by GPS-verified arrival.');
-            $this->notify($customerId, 'Worker Arrival GPS-Verified', 'Arrival at your confirmed service destination was GPS-verified. Live travel tracking has ended.', 'arrival', 'booking:' . $bookingId . ':gps_arrived:' . $customerId, BookingCancellation::isGoverned($currentBooking));
-            return self::STATUS_ARRIVED;
-        });
+        $this->rejectRetiredBookingForActor((int)($booking['id'] ?? 0), ROLE_WORKER, 'arrival confirmation', 'Only the assigned worker may report arrival.');
+        throw new LogicException('The retired legacy arrival guard did not reject the booking.');
     }
 
     public function requestManualArrival(int $bookingId, string $reason, string $gpsFailureDetails): string {
-        return $this->atomically(function () use ($bookingId, $reason, $gpsFailureDetails): string {
-            $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
-            $workerLock->execute([$this->userId]);
-            if (!$workerLock->fetchColumn()) {
-                throw new Exception('Worker profile not found.');
-            }
-            $stmt = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
-            $stmt->execute([$bookingId]);
-            $booking = $stmt->fetch();
-            if($booking)assertLegacyBookingModel($booking);
-            if (!$booking || (int)$booking['worker_id'] !== $this->userId) {
-                throw new Exception('This is not your booking.');
-            }
-            $this->requireArrivalActor('worker');
-            BookingCancellation::assertNotHeld($this->pdo, $booking);
-            $recovery = ArrivalPolicy::canRequestRecovery($this->pdo, $booking);
-            if (!$recovery) $this->requireArrivalTravel($booking);
-            ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, $bookingId);
-            $reason = trim($reason);
-            $gpsFailureDetails = trim($gpsFailureDetails);
-            if (mb_strlen($reason) < 10 || mb_strlen($reason) > 2000 || mb_strlen($gpsFailureDetails) < 5 || mb_strlen($gpsFailureDetails) > 2000) {
-                throw new DomainException('Explain why manual arrival is needed (10–2000 characters) and the GPS problem (5–2000 characters).');
-            }
-            $pending = $this->pdo->prepare("SELECT id FROM booking_arrival_requests WHERE booking_id=? AND status='pending' LIMIT 1 FOR UPDATE");
-            $pending->execute([$bookingId]);
-            if ($pending->fetchColumn()) {
-                throw new DomainException('A manual arrival request is already awaiting a decision.');
-            }
-            $this->pdo->prepare("INSERT INTO booking_arrival_requests (booking_id,worker_id,reason,gps_failure_details) VALUES (?,?,?,?)")
-                ->execute([$bookingId, $this->userId, $reason, $gpsFailureDetails]);
-            $requestId = (int)$this->pdo->lastInsertId();
-            $this->recordStatusHistory($bookingId, $booking['status'], $booking['status'], 'Worker requested independent manual arrival confirmation; no arrival confirmed.');
-            $this->notify((int)$booking['customer_id'], 'Manual Arrival Confirmation Requested', 'The worker cannot verify arrival by GPS and requested your confirmation. Review the reason in your booking tracking page.', 'booking', 'booking:' . $bookingId . ':manual_arrival_requested:' . $requestId, BookingCancellation::isGoverned($booking));
-            return 'manual_arrival_pending';
-        });
+        $this->rejectRetiredBookingForActor($bookingId, ROLE_WORKER, 'manual arrival request', 'Only the assigned worker may request manual arrival confirmation.');
+        throw new LogicException('The retired legacy manual-arrival guard did not reject the booking.');
     }
 
     public function resolveManualArrival(int $bookingId, int $requestId, bool $approve, string $resolutionReason = ''): string {
-        return $this->atomically(function () use ($bookingId, $requestId, $approve, $resolutionReason): string {
-            $lookup = $this->pdo->prepare('SELECT worker_id FROM bookings WHERE id=?');
-            $lookup->execute([$bookingId]);
-            $workerId = (int)$lookup->fetchColumn();
-            if ($workerId <= 0) {
-                throw new Exception('Booking not found.');
-            }
-            $workerLock = $this->pdo->prepare('SELECT id FROM worker_profiles WHERE user_id=? FOR UPDATE');
-            $workerLock->execute([$workerId]);
-            if (!$workerLock->fetchColumn()) {
-                throw new Exception('Worker profile not found.');
-            }
-            $bookingLock = $this->pdo->prepare('SELECT * FROM bookings WHERE id=? FOR UPDATE');
-            $bookingLock->execute([$bookingId]);
-            $booking = $bookingLock->fetch();
-            if($booking)assertLegacyBookingModel($booking);
-            if (!$booking || (int)$booking['worker_id'] !== $workerId) {
-                throw new Exception('Booking assignment changed; refresh and retry.');
-            }
-            if ($this->role !== 'customer' || (int)$booking['customer_id'] !== $this->userId) {
-                throw new DomainException('Only the booking customer may resolve this request.');
-            }
-            BookingCancellation::assertNotHeld($this->pdo, $booking);
-            $this->requireArrivalActor('customer');
-            if ($this->userId === $workerId) throw new DomainException('Workers cannot approve their own arrival.');
-            $accountStmt = $this->pdo->prepare("SELECT id FROM users WHERE id=? AND role='worker' AND is_active=1 AND is_verified=1 AND email_verified_at IS NOT NULL LOCK IN SHARE MODE");
-            $accountStmt->execute([$workerId]);
-            if (!$accountStmt->fetchColumn()) throw new DomainException('The assigned worker must remain active and approved before arrival confirmation.');
-            if (mb_strlen($resolutionReason) > 2000) throw new DomainException('Resolution details must be at most 2000 characters.');
-            $requestStmt = $this->pdo->prepare("SELECT * FROM booking_arrival_requests WHERE id=? AND booking_id=? AND worker_id=? AND status='pending' FOR UPDATE");
-            $requestStmt->execute([$requestId, $bookingId, $workerId]);
-            $request = $requestStmt->fetch();
-            if (!$request) {
-                throw new DomainException('Manual arrival request is no longer pending.');
-            }
-            $recovery = ArrivalPolicy::canRequestRecovery($this->pdo, $booking);
-            if (!$recovery) $this->requireArrivalTravel($booking);
-            $newRequestStatus = $approve ? 'approved' : 'rejected';
-            if ($approve) ActiveJobPolicy::assertNoOther($this->pdo, $workerId, $bookingId);
-            if ($approve && strcmp($request['requested_at'], substr($booking['travel_started_at'] ?? $booking['created_at'], 0, 19)) < 0) {
-                throw new DomainException('This arrival request belongs to an earlier travel session. Refresh the booking or contact support.');
-            }
-            $reason = trim($resolutionReason);
-            if ($approve && $reason === '') {
-                $reason = 'Customer confirmed the worker had arrived.';
-            }
-            $resolution = $this->pdo->prepare('UPDATE booking_arrival_requests SET status=?, resolved_by=?, resolved_actor_role=?, resolution_reason=?, independent_evidence=?, resolved_at=NOW() WHERE id=? AND status=?');
-            $resolution->execute([$newRequestStatus, $this->userId, 'customer', $reason, null, $requestId, 'pending']);
-            if ($resolution->rowCount() !== 1) throw new DomainException('This arrival request was already resolved. Refresh the booking.');
-
-            if (!$approve) {
-                $this->recordStatusHistory($bookingId, $booking['status'], $booking['status'], 'Customer rejected manual arrival confirmation. ' . $reason);
-                $this->notify($workerId, 'Manual Arrival Not Confirmed', 'Manual arrival was not confirmed. Start Work remains unavailable. Contact the customer before sending another request.', 'booking', 'booking:' . $bookingId . ':manual_arrival_rejected:' . $requestId, BookingCancellation::isGoverned($booking));
-                return 'manual_arrival_rejected';
-            }
-
-            $update = $this->pdo->prepare("UPDATE bookings SET status='arrived', arrival_method='manual', arrival_verified_at=NOW(), arrival_lat=NULL, arrival_lng=NULL, arrival_accuracy_m=NULL, arrival_distance_m=NULL, updated_at=NOW() WHERE id=? AND status=?");
-            $update->execute([$bookingId, $booking['status']]);
-            if ($update->rowCount() !== 1) {
-                throw new Exception('This booking was already updated. Refresh and check its current status.');
-            }
-            $this->recordStatusHistory($bookingId, $booking['status'], self::STATUS_ARRIVED, 'Manually confirmed arrival by the customer; not GPS-verified.');
-            $this->notify((int)$booking['customer_id'], 'Manually Confirmed Arrival', 'Arrival was manually confirmed. This was not GPS-verified; live travel tracking has ended.', 'arrival', 'booking:' . $bookingId . ':manual_arrived:' . $booking['customer_id'], BookingCancellation::isGoverned($booking));
-            $this->notify($workerId, 'Manual Arrival Approved', 'Your manual arrival request was approved. The booking is marked as manually confirmed, not GPS-verified.', 'arrival', 'booking:' . $bookingId . ':manual_arrived:' . $workerId, BookingCancellation::isGoverned($booking));
-            return self::STATUS_ARRIVED;
-        });
+        $this->rejectRetiredBookingForActor($bookingId, ROLE_CUSTOMER, 'manual arrival resolution', 'Only the booking customer may resolve this request.');
+        throw new LogicException('The retired legacy arrival-resolution guard did not reject the booking.');
     }
 
     private function recordStatusHistory(int $bookingId, string $from, string $to, string $reason): void {
@@ -1760,25 +1167,8 @@ class BookingService {
         if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
             throw new DomainException('Specific-service quotation bookings cannot enter legacy job execution before Phase 4/5.');
         }
-        return $this->atomically(function () use ($booking): string {
-        $currentBooking = $this->lockBookingForUpdate((int)$booking['id']);
-        $this->requireArrivalActor('worker');
-        if (!$currentBooking || (int)$currentBooking['worker_id'] !== $this->userId) throw new DomainException('This is not your booking.');
-        if (!$currentBooking || $currentBooking['status'] !== self::STATUS_ARRIVED) {
-            throw new DomainException('Cannot start work before confirmed arrival. Refresh the booking.');
-        }
-        BookingCancellation::assertNotHeld($this->pdo, $currentBooking);
-        if (!ArrivalPolicy::confirmed($this->pdo, $currentBooking)) throw new DomainException('Arrival is not confirmed. Ask the customer to confirm before starting work.');
-        ActiveJobPolicy::assertNoOther($this->pdo, $this->userId, (int)$currentBooking['id']);
-        
-        $newStatus = 'in_progress';
-        $stmt = $this->pdo->prepare('UPDATE bookings SET started_at=NOW() WHERE id=? AND status=?');
-        $stmt->execute([$currentBooking['id'], self::STATUS_ARRIVED]);
-        
-        $this->updateStatus($currentBooking['id'], $newStatus, $currentBooking['status']);
-        $this->notify($currentBooking['customer_id'], 'Service In Progress', 'Your worker has started the job. You will be notified when it is completed.', 'booking', 'booking:' . $currentBooking['id'] . ':in_progress:' . $currentBooking['customer_id'], BookingCancellation::isGoverned($currentBooking));
-        return $newStatus;
-        });
+        $this->rejectRetiredBookingForActor((int)($booking['id'] ?? 0), ROLE_WORKER, 'work start', 'Only the assigned worker may start work.');
+        throw new LogicException('The retired legacy work-start guard did not reject the booking.');
     }
 
     public function complete(array $booking, ?array $proofImageFile = null): string {
@@ -1798,6 +1188,7 @@ class BookingService {
             if (!$currentBooking) {
                 throw new Exception('Booking not found.');
             }
+            if ($this->role === 'worker') $this->assertLegacyLifecycleRetired($currentBooking, 'worker completion');
             if ($this->role === 'worker' && (int)$currentBooking['worker_id'] !== $this->userId) {
                 throw new Exception('This is not your booking.');
             }

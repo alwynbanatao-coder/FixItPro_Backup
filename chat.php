@@ -468,7 +468,7 @@ include __DIR__ . '/includes/header.php';
         <p style="margin:0;max-width:34ch;font-size:0.875rem;">Choose a booking conversation to coordinate arrival, gate instructions, or job questions. Official quotes, schedules, and payments stay in the booking page.</p>
       </div>
     <?php else: ?>
-      <div class="messenger-wrapper">
+      <div class="messenger-wrapper fx-tab-panel-entering">
         <div class="messenger-header">
           <div style="display:flex;align-items:center;gap:0.75rem;min-width:0;">
             <a href="<?= BASE_URL ?>/chat.php" class="btn btn-ghost btn-sm chat-mobile-back" style="border:1px solid var(--border);min-height:36px;">← Chats</a>
@@ -481,7 +481,7 @@ include __DIR__ . '/includes/header.php';
                 <span class="badge badge-success" style="font-size:0.65rem;padding:1px 6px;"><?= $isCustomer ? 'Worker' : 'Customer' ?></span>
               </div>
               <div style="font-size:0.75rem;color:var(--text-muted);display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
-                <span>Booking #<?= $bookingId ?></span>
+                <span class="tabular-nums">Booking #<?= $bookingId ?></span>
                 <span>•</span>
                 <span><?= e((string)$booking['cat_name']) ?></span>
               </div>
@@ -491,8 +491,16 @@ include __DIR__ . '/includes/header.php';
             <?php if ($otherUserPhone !== ''): ?>
             <a href="tel:<?= e($otherUserPhone) ?>" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);min-height:36px;font-variant-numeric:tabular-nums;" title="Call <?= e($otherUserPhone) ?>"><?= e($otherUserPhone) ?></a>
             <?php endif; ?>
-            <a href="<?= e($bookingContextUrl) ?>" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);min-height:36px;">View Booking</a>
+            <a href="<?= e($bookingContextUrl) ?>" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);min-height:36px;"><?= ($isCustomer && in_array($booking['status'], ['accepted', 'arrived', 'in_progress'], true)) ? 'Track Live' : 'View Booking' ?></a>
           </div>
+        </div>
+        <div class="fx-chat-context-bar" aria-label="Booking context">
+          <div class="fx-chat-context-meta">
+            <span class="badge" data-status="<?= e((string)$booking['status']) ?>"><?= e(ucwords(str_replace('_', ' ', (string)$booking['status']))) ?></span>
+            <span class="fx-chat-context-service"><?= e((string)$booking['cat_name']) ?></span>
+            <span id="chatConnPill" class="fx-conn-pill is-live" aria-live="polite">Live</span>
+          </div>
+          <a href="<?= e($bookingContextUrl) ?>" class="fx-chat-context-link"><?= ($isCustomer && in_array($booking['status'], ['accepted', 'arrived', 'in_progress'], true)) ? 'Open Live Tracking →' : 'Open Booking →' ?></a>
         </div>
 
         <div id="chatMessages" class="messenger-feed">

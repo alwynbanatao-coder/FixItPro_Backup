@@ -49,7 +49,7 @@ putenv('FIXITPRO_SPECIFIC_ARRIVAL_RADIUS_METERS=35');
 p4acheck(ArrivalPolicy::specificQuoteRadiusMeters() === 35.0, 'Specific arrival radius accepts approved runtime configuration');
 putenv($priorRadius === false ? 'FIXITPRO_SPECIFIC_ARRIVAL_RADIUS_METERS' : 'FIXITPRO_SPECIFIC_ARRIVAL_RADIUS_METERS=' . $priorRadius);
 
-for ($scenario = 0; $scenario < 7; ++$scenario) {
+for ($scenario = 0; $scenario < 10; ++$scenario) {
     $fixture = json_decode(p4bfixtureCommand('browser_setup'), true, 512, JSON_THROW_ON_ERROR);
     try {
         $bid = (int)$fixture['bid']; $fx = $fixture['fx'];
@@ -80,6 +80,8 @@ for ($scenario = 0; $scenario < 7; ++$scenario) {
             p4areject(fn() => $service->confirmWorkerArrival($bid, 'gps'), 'GPS outside 30-meter specific arrival radius rejected', 'closer');
             p4bfix($p, $fixture, '10.67650000', '122.95090000', '51.00', $now);
             p4areject(fn() => $service->confirmWorkerArrival($bid, 'gps'), 'Existing 50-meter accuracy rule rejects inaccurate fix', 'accuracy');
+            p4bfix($p, $fixture, '10.67650000', '122.95090000', '10.00', (int)$departed['departed_at_ms'] - 1000);
+            p4areject(fn() => $service->confirmWorkerArrival($bid, 'gps'), 'Worker-first confirmation rejects a pre-travel GPS fix', 'predates travel');
             p4bfix($p, $fixture, '10.67650000', '122.95090000', '10.00', $now - 61000);
             p4areject(fn() => $service->confirmWorkerArrival($bid, 'gps'), 'Existing 60-second rule rejects stale fix', 'stale');
             p4bfix($p, $fixture, '10.67650000', '122.95090000', '10.00', (int)round(microtime(true) * 1000));
@@ -102,7 +104,15 @@ for ($scenario = 0; $scenario < 7; ++$scenario) {
             p4areject(fn() => (new BookingService($p, (int)$fx['worker'], 'worker'))->start($booking), 'Work start remains blocked before Phase 4C', 'legacy job execution');
             [$code, $statusOut] = p4asub('api/booking_status.php', (int)$fx['customer'], 'customer', 'GET', [], ['id' => (string)$bid]);
             $status = json_decode($statusOut, true);
-            p4acheck($code === 0 && $status['tracking_eligible'] === false && $status['status'] === 'arrived' && $status['mutual_arrival_verified_at'] !== null, 'Status API terminates tracking after mutual arrival');
+            p4acheck($code === 0 && $status['tracking_eligible'] === false && $status['status'] === 'arrived'
+                && $status['mutual_arrival_verified_at'] !== null && $status['arrival_method'] === 'gps'
+                && !empty($status['arrived_at']) && array_key_exists('safety_verified_at', $status),
+                'Status API returns GPS arrival and safety state after mutual arrival');
+            [$workerPageCode, $workerPage] = p4asub('worker/dashboard.php', (int)$fx['worker'], 'worker', 'GET', [], ['booking_id' => (string)$bid]);
+            p4acheck($workerPageCode === 0
+                && str_contains($workerPage, 'Both parties verified arrival.')
+                && str_contains($workerPage, "Your arrival and the customer's independent confirmation are recorded."),
+                'Worker dashboard shows explicit feedback after customer completes mutual arrival');
             p4alogin((int)$fx['customer'], 'customer');
             $service->emergencyWithdraw($bid, 'Customer requires immediate safety withdrawal after arrival.');
             $afterSafety = SpecificQuoteTravelService::latestForBooking($p, $bid);
@@ -110,15 +120,36 @@ for ($scenario = 0; $scenario < 7; ++$scenario) {
             p4acheck($afterBooking['status'] === 'cancelled' && $afterBooking['travel_started_at'] === $booking['travel_started_at']
                 && $afterSafety['status'] === 'withdrawn' && $afterSafety['arrival_verified_at'] === $arrived['arrival_verified_at'], 'Post-arrival safety withdrawal preserves both arrival and departure evidence');
         } elseif ($scenario === 1) {
+            $p->prepare('DELETE FROM worker_locations WHERE worker_id=?')->execute([(int)$fx['worker']]);
             p4alogin((int)$fx['customer'], 'customer');
             p4areject(fn() => $service->confirmCustomerArrival($bid), 'Third-party booking requires registered customer to check recipient', 'recipient');
             p4acheck($service->confirmCustomerArrival($bid, true) === 'accepted', 'Customer may independently confirm before worker after checking recipient');
+            [$workerPageCode, $workerPage] = p4asub('worker/dashboard.php', (int)$fx['worker'], 'worker', 'GET', [], ['booking_id' => (string)$bid]);
+            $noticeMatch = [];
+            $noticeVisible = preg_match('/<div id="customerArrivalConfirmationNotice"([^>]*)>/', $workerPage, $noticeMatch) === 1
+                && !str_contains($noticeMatch[1], 'hidden');
+            p4acheck($workerPageCode === 0 && $noticeVisible
+                && str_contains($workerPage, 'The customer has confirmed you are on-site.')
+                && str_contains($workerPage, 'Confirm Arrival')
+                && str_contains($workerPage, 'fresh GPS telemetry will attach automatically when available.'),
+                'Worker dashboard offers direct confirmation after customer preconfirmation');
             p4alogin((int)$fx['worker'], 'worker');
-            p4acheck($service->confirmWorkerArrival($bid, 'manual', 'I am physically at the agreed service destination.', 'Device GPS is unavailable.') === 'arrived', 'Documented manual fallback completes only after both confirmations');
+            p4acheck($service->confirmWorkerArrival($bid, 'gps') === 'arrived', 'Customer-preconfirmed direct confirmation succeeds without GPS');
             $auth = SpecificQuoteTravelService::latestForBooking($p, $bid);
-            $booking = $p->query("SELECT status,arrival_method,arrival_lat,travel_started_at FROM bookings WHERE id={$bid}")->fetch(PDO::FETCH_ASSOC);
+            $booking = $p->query("SELECT status,arrival_method,arrival_lat,arrival_lng,arrival_accuracy_m,arrival_distance_m,arrival_verified_at,travel_started_at FROM bookings WHERE id={$bid}")->fetch(PDO::FETCH_ASSOC);
             p4acheck($booking['status'] === 'arrived' && $booking['arrival_method'] === 'manual' && $booking['arrival_lat'] === null
-                && !empty($booking['travel_started_at']) && str_contains($auth['worker_gps_failure'], 'unavailable'), 'Manual verification retains reason and GPS failure without fabricated coordinates');
+                && $booking['arrival_lng'] === null && $booking['arrival_accuracy_m'] === null && $booking['arrival_distance_m'] === null
+                && !empty($booking['arrival_verified_at']) && !empty($booking['travel_started_at'])
+                && str_contains($auth['worker_arrival_reason'], 'Customer-preconfirmed direct worker arrival')
+                && str_contains($auth['worker_gps_failure'], 'unavailable'),
+                'GPS-absent direct arrival records manual audit metadata without fabricated coordinates');
+            [$statusCode, $statusOut] = p4asub('api/booking_status.php', (int)$fx['customer'], 'customer', 'GET', [], ['id' => (string)$bid]);
+            $status = json_decode($statusOut, true);
+            p4acheck($statusCode === 0 && $status['status'] === 'arrived' && $status['arrival_method'] === 'manual'
+                && $status['arrived_at'] === $booking['arrival_verified_at']
+                && !empty($status['customer_arrival_confirmed_at']) && !empty($status['worker_arrival_confirmed_at'])
+                && array_key_exists('safety_verified_at', $status),
+                'Status API exposes both confirmations, method, arrival time, and safety state');
         } elseif ($scenario === 2) {
             p4alogin((int)$fx['worker'], 'worker');
             p4bfix($p, $fixture, '10.67650000', '122.95090000', '10.00', (int)round(microtime(true) * 1000));
@@ -164,8 +195,8 @@ for ($scenario = 0; $scenario < 7; ++$scenario) {
             [$codeW, $wdHtml] = p4asub('worker/dashboard.php', (int)$fx['worker'], 'worker', 'GET', [], ['booking_id' => (string)$bid]);
             p4acheck($codeW === 0 && !str_contains($wdHtml, 'value="report_travel_eta"'), "Scenario {$scenario}: worker/dashboard.php hides report_travel_eta after worker arrival");
             p4acheck($service->confirmCustomerArrival($bid) === 'arrived', "Scenario {$scenario}: customer can still independently confirm arrival after overdue threshold");
-        } else {
-            // Scenario 6: Concurrent manual arrival vs overdue delay cancellation race
+        } elseif ($scenario === 6) {
+            // Concurrent manual arrival vs overdue delay cancellation race
             p4bfixtureCommand('browser_make_overdue', $fixture);
             [$a, $b] = p4aconcurrent('arrival_worker_manual', (int)$fx['worker'], $bid, 0, null, 'delay_cancel', (int)$fx['customer']);
             $wins = ($a['code'] === 0 ? 1 : 0) + ($b['code'] === 0 ? 1 : 0);
@@ -175,6 +206,37 @@ for ($scenario = 0; $scenario < 7; ++$scenario) {
                 ($booking['status'] === 'accepted' && !empty($authRace['worker_arrival_confirmed_at']) && $authRace['status'] === 'departed')
                 || ($booking['status'] === 'cancelled' && $authRace['status'] === 'withdrawn' && $authRace['worker_arrival_confirmed_at'] === null)
             ), 'Scenario 6: Concurrent manual arrival vs delay cancellation has exactly 1 winner and coherent state');
+        } elseif ($scenario === 7 || $scenario === 8) {
+            p4alogin((int)$fx['customer'], 'customer');
+            p4acheck($service->confirmCustomerArrival($bid) === 'accepted', "Scenario {$scenario}: customer preconfirms arrival");
+            p4alogin((int)$fx['worker'], 'worker');
+            $gpsTimestamp = $scenario === 7
+                ? (int)$departed['departed_at_ms'] - 1000
+                : (int)round(microtime(true) * 1000);
+            $gpsLat = $scenario === 7 ? '10.67650000' : '10.67750000';
+            p4bfix($p, $fixture, $gpsLat, '122.95090000', '10.00', $gpsTimestamp);
+            p4acheck($service->confirmWorkerArrival($bid, 'gps') === 'arrived', "Scenario {$scenario}: invalid GPS does not block customer-preconfirmed direct arrival");
+            $auth = SpecificQuoteTravelService::latestForBooking($p, $bid);
+            $booking = $p->query("SELECT status,arrival_method,arrival_lat,arrival_lng,arrival_accuracy_m,arrival_distance_m FROM bookings WHERE id={$bid}")->fetch(PDO::FETCH_ASSOC);
+            p4acheck($booking['status'] === 'arrived' && $booking['arrival_method'] === 'manual'
+                && $booking['arrival_lat'] === null && $booking['arrival_lng'] === null
+                && $booking['arrival_accuracy_m'] === null && $booking['arrival_distance_m'] === null
+                && str_contains($auth['worker_arrival_reason'], 'Customer-preconfirmed direct worker arrival')
+                && !empty($auth['worker_gps_failure']),
+                "Scenario {$scenario}: fallback records manual audit state without GPS coordinates");
+        } else {
+            p4alogin((int)$fx['customer'], 'customer');
+            p4acheck($service->confirmCustomerArrival($bid) === 'accepted', 'Scenario 9: customer preconfirms arrival');
+            p4alogin((int)$fx['worker'], 'worker');
+            p4bfix($p, $fixture, '10.67650000', '122.95090000', '10.00', (int)round(microtime(true) * 1000));
+            p4acheck($service->confirmWorkerArrival($bid, 'gps') === 'arrived', 'Scenario 9: customer-preconfirmed arrival records valid GPS telemetry');
+            $auth = SpecificQuoteTravelService::latestForBooking($p, $bid);
+            $booking = $p->query("SELECT status,arrival_method,arrival_lat,arrival_lng,arrival_accuracy_m,arrival_distance_m FROM bookings WHERE id={$bid}")->fetch(PDO::FETCH_ASSOC);
+            p4acheck($booking['status'] === 'arrived' && $booking['arrival_method'] === 'gps'
+                && $booking['arrival_lat'] !== null && $booking['arrival_lng'] !== null
+                && $booking['arrival_accuracy_m'] !== null && $booking['arrival_distance_m'] !== null
+                && $auth['worker_arrival_method'] === 'gps' && $auth['worker_fix_lat'] !== null,
+                'Scenario 9: customer-preconfirmed arrival stores fresh GPS evidence');
         }
     } finally {
         p4bfixtureCommand('browser_cleanup', $fixture);

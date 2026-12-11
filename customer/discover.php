@@ -37,7 +37,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
         if ($cancellationPolicyUnavailable) {
             throw new DomainException('The cancellation policy could not be verified. Please refresh and try again.', 503);
         }
-        $createdBid = (new QuotationRequestService($pdo))->create($_POST);
+        $createdBid = (new QuotationRequestService($pdo))->create($_POST, $_FILES);
         $targetUrl = BASE_URL . '/quotation_requests.php?id=' . $createdBid;
         if ($wantsJson) {
             header('Content-Type: application/json; charset=utf-8');
@@ -62,7 +62,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
 $extraHead='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/vendor/leaflet/leaflet.css">'
     .'<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/booking.css?v='.filemtime(__DIR__.'/../assets/css/booking.css').'">'
     .'<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/customer_discovery_maps.css?v='.filemtime(__DIR__.'/../assets/css/customer_discovery_maps.css').'">'
-    .'<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/customer_phase2a.css?v='.filemtime(__DIR__.'/../assets/css/customer_phase2a.css').'">';
+    .'<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/customer_phase2a.css?v='.filemtime(__DIR__.'/../assets/css/customer_phase2a.css').'">'
+    .'<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/worker_profile_modal.css?v='.filemtime(__DIR__.'/../assets/css/worker_profile_modal.css').'">';
 include __DIR__.'/../includes/header.php';
 
 $catalog=$pdo->query('SELECT s.*,c.name category_name,c.icon category_icon FROM service_catalog s JOIN categories c ON c.id=s.category_id WHERE s.is_active=1 AND s.available_for_new_bookings=1 AND c.is_active=1 ORDER BY c.id,s.id')->fetchAll();
@@ -228,6 +229,10 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
     <input type="hidden" name="lng" id="discoveryLngInput" value="<?= $hasSavedPin ? e((string)$initialLng) : '' ?>">
 
     <section class="guided-step-pane active" id="guidedPane1" aria-labelledby="guidedPane1Title">
+      <div class="fx-step-guide-bar" role="note">
+        <span class="fx-step-guide-badge"><?= svgIcon('info', 14) ?> Step 1 of 3</span>
+        <span>Pick your service &amp; location first — next you'll compare eligible workers and request an itemized quotation (no payment required yet).</span>
+      </div>
       <h2 id="guidedPane1Title" class="guided-pane-title">Tell us what you need</h2>
       <p class="guided-pane-subtitle">Start with the service, then add the recipient, location, schedule, and job details.</p>
 
@@ -248,7 +253,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
           </div>
           <div class="filter-item-wrap">
             <label for="discoverySlotInput"><?= svgIcon('clock', 15) ?> <span>Preferred Start Time</span></label>
-            <select class="form-control" name="slot" id="discoverySlotInput" disabled title="Choose a Preferred Date first">
+            <select class="form-control" name="slot" id="discoverySlotInput" data-no-combobox>
               <option value="">Choose a start time</option>
               <?php foreach($preferredStartTimes as $time): ?>
                 <option value="<?= e($time) ?>"><?= e(date('g:i A', strtotime($time))) ?></option>
@@ -270,18 +275,6 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
         <button type="button" id="discoveryClearBtn" class="btn btn-ghost btn-sm" style="border:1px solid var(--border);" <?= count($preselectedServices) ? '' : 'hidden' ?>>Clear</button>
       </div>
       </div>
-
-      <aside class="live-quote-estimator" id="liveQuoteEstimator" aria-live="polite">
-        <div class="live-quote-estimator-main">
-          <span class="live-quote-estimator-eyebrow">Live Quotation Estimate</span>
-          <span class="live-quote-estimator-summary" id="liveQuoteSummary">Select one or more services to see the approved fixed/itemized labor range.</span>
-          <span class="live-quote-estimator-notice" id="liveQuoteNotice">Fixed/itemized quotation only — final labor &amp; materials are reviewed before you accept. Qualified workers only.</span>
-        </div>
-        <div class="live-quote-estimator-price">
-          <strong class="live-quote-estimator-range" id="liveQuoteRange">—</strong>
-          <span class="live-quote-estimator-meta" id="liveQuoteMeta">Approved labor floor–ceiling</span>
-        </div>
-      </aside>
 
       <!-- One category list reveals the exact services and their scope. -->
       <div id="serviceDrawerMotion" class="motion-disclosure-shell" <?= $drawerOpenOnLoad ? '' : 'hidden' ?>>
@@ -324,8 +317,8 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
                   </label>
                   <p class="discovery-service-scope"><strong>Includes:</strong> <?= e($s['description']) ?></p>
                   <p class="discovery-service-scope"><strong>Limits:</strong> <?= e($s['scope_limitations']) ?></p>
-                  <div class="discovery-service-price">
-                    <?= $s['reference_status']==='pending_reference'?'Approved labor range pending — worker quotation required':e('Approved labor range: ₱'.number_format((float)$s['reference_price_lower'],0).'–₱'.number_format((float)$s['reference_price_upper'],0).' / '.$s['reference_price_unit'].' · Preliminary; local validation pending') ?>
+                  <div class="discovery-service-price tabular-nums">
+                    <?= $s['reference_status']==='pending_reference'?'Labor price range pending':e('Labor price range: ₱'.number_format((float)$s['reference_price_lower'],0).'–₱'.number_format((float)$s['reference_price_upper'],0).' / '.$s['reference_price_unit']) ?>
                   </div>
                 </div>
                 <?php endforeach ?>
@@ -392,7 +385,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
   </form>
 
   <!-- STEP 2 & STEP 3: DETAILS + REVIEW & SUBMIT -->
-  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>">
+  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" enctype="multipart/form-data" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>">
     <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>">
     <input type="hidden" name="action" value="create">
     <input type="hidden" name="request_key" value="<?= e($requestKey) ?>">
@@ -403,6 +396,15 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
 
     <!-- STEP 2: DETAILS & LOCATION -->
     <section class="card guided-step-pane" id="guidedPane2" style="padding:1.25rem;" aria-labelledby="guidedPane2Title">
+      <div class="fx-step-guide-bar" role="note">
+        <span class="fx-step-guide-badge"><?= svgIcon('info', 14) ?> Step 2 of 3</span>
+        <span>Choose your preferred schedule &amp; compare workers below. Next you'll review your details before sending the quotation request.</span>
+      </div>
+      <div class="fx-choice-summary-strip" id="fxStep2ChoiceSummary" aria-label="Your Step 1 selections">
+        <span class="fx-choice-chip" id="fxSummaryServiceChip"><?= svgIcon('wrench', 13) ?> <span>Selected service</span></span>
+        <span class="fx-choice-chip" id="fxSummaryLocationChip"><?= svgIcon('pin', 13) ?> <span>Bacolod City</span></span>
+        <button type="button" class="fx-choice-edit-link" onclick="document.getElementById('btnBackToStep1')?.click()">Edit Step 1</button>
+      </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem;">
         <div>
           <h2 id="guidedPane2Title" class="guided-pane-title">Choose your worker</h2>
@@ -422,14 +424,14 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
               <label for="step2SchedulingMode">What works best for you?</label>
               <select class="form-control sr-only" id="step2SchedulingMode" name="scheduling_mode" tabindex="-1" aria-hidden="true">
                 <option value="" selected disabled>Choose a scheduling preference</option>
-                <option value="specific">Specific Date &amp; Time — I know when I need the service</option>
-                <option value="preferred_period">Flexible Schedule — My date can have a different time</option>
-                <option value="next_available">Next Available — Find the earliest suitable appointment</option>
+                <option value="next_available">Earliest Available (Same-Day / Urgent) — Soonest open slot (as early as 1 hour from now for online workers)</option>
+                <option value="preferred_period">Flexible Schedule — Pick a date and preferred time of day</option>
+                <option value="specific">Specific Date &amp; Time — Exact date and 30-minute start time</option>
               </select>
               <div class="guided-schedule-modes" role="radiogroup" aria-label="Scheduling preference">
-                <label><input type="radio" name="visible_scheduling_mode" value="specific"><strong>Specific Date &amp; Time</strong><span>I know when I need the service.</span></label>
-                <label><input type="radio" name="visible_scheduling_mode" value="preferred_period"><strong>Flexible Schedule</strong><span>I have a preferred date and can adjust the time.</span></label>
-                <label><input type="radio" name="visible_scheduling_mode" value="next_available"><strong>Next Available</strong><span>Find the earliest suitable appointment.</span></label>
+                <label><input type="radio" name="visible_scheduling_mode" value="next_available"><strong>Earliest Available (Same-Day / Urgent)</strong><span>Find the soonest open slot — as early as 1 hour from now for online workers.</span></label>
+                <label><input type="radio" name="visible_scheduling_mode" value="preferred_period"><strong>Flexible Schedule</strong><span>Pick a date and preferred time of day (Morning, Afternoon/Evening, or Any time).</span></label>
+                <label><input type="radio" name="visible_scheduling_mode" value="specific"><strong>Specific Date &amp; Time</strong><span>Choose an exact date and 30-minute start time.</span></label>
               </div>
             </div>
             <div class="guided-preference-fields" id="step2PreferredPeriodFields" hidden>
@@ -440,9 +442,9 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
               <div class="form-group">
                 <label for="step2PreferredPeriod">Preferred time of day</label>
                 <select class="form-control" id="step2PreferredPeriod" name="preferred_period" disabled>
-                  <option value="anytime">Any time</option>
-                  <option value="morning">Morning</option>
-                  <option value="afternoon">Afternoon</option>
+                  <option value="anytime">Any time (8:00 AM – 10:00 PM)</option>
+                  <option value="morning">Morning (8:00 AM – 12:00 PM)</option>
+                  <option value="afternoon">Afternoon &amp; Evening (12:00 PM – 10:00 PM)</option>
                 </select>
               </div>
             </div>
@@ -462,7 +464,25 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
             <small style="color:var(--text-muted);">At least 5 words required.</small>
           </div>
 
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;">
+          <div class="form-group" style="margin-bottom:1rem;">
+            <label for="step2JobPhoto" style="display:flex;align-items:center;gap:6px;">
+              <?= svgIcon('camera', 16) ?> Problem Photo <span style="font-weight:400;color:var(--text-muted);">(Optional)</span>
+            </label>
+            <input type="file" id="step2JobPhoto" name="job_photo" form="guidedQuotationSubmitForm" accept="image/jpeg,image/png,image/webp" class="form-control" style="padding:.5rem;">
+            <small style="display:block;color:var(--text-muted);margin-top:.25rem;">Optional. Attach a photo of the repair area (JPG, PNG, or WebP, max 5 MB) to help the worker quote accurately.</small>
+            <div id="step2JobPhotoError" class="alert alert-danger" hidden role="alert" style="margin-top:.5rem;padding:.5rem .75rem;font-size:.82rem;"></div>
+            <div id="step2JobPhotoPreview" hidden style="margin-top:.5rem;align-items:center;gap:.75rem;padding:.6rem .75rem;border:1px solid var(--border);border-radius:12px;background:var(--bg-secondary);">
+              <img id="step2JobPhotoThumb" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E" alt="Job photo preview" style="width:56px;height:56px;border-radius:8px;object-fit:cover;border:1px solid var(--border);flex-shrink:0;">
+              <div style="flex:1;min-width:0;">
+                <div id="step2JobPhotoName" style="font-size:.85rem;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"></div>
+                <div id="step2JobPhotoSize" style="font-size:.75rem;color:var(--text-muted);font-variant-numeric:tabular-nums;"></div>
+              </div>
+              <button type="button" id="btnRemoveStep2JobPhoto" class="btn btn-ghost btn-sm" style="color:var(--color-danger);">Remove</button>
+            </div>
+          </div>
+          <style>#step2JobPhotoPreview:not([hidden]) { display: flex; }</style>
+
+          <div id="step2SpecificDateTimeRow" class="guided-preference-fields" hidden>
             <div class="form-group">
               <label for="step2DatePicker">Selected Appointment Date *</label>
               <input class="form-control" type="date" id="step2DatePicker" min="<?= date('Y-m-d') ?>" required>
@@ -521,6 +541,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
           </div>
           <p id="destinationMapHelp" class="guided-field-hint" style="margin:0 0 .6rem;">Tap the map to set the pin. With a keyboard, focus the map, use arrow keys to move it, then choose Place pin at map center. For someone else, use the recipient's location.</p>
           <div id="step3DestMap" aria-label="Service destination map" aria-describedby="destinationMapHelp"></div>
+          <small id="step2PinAutofillStatus" class="guided-field-hint" role="status" aria-live="polite" style="display:block;margin-top:.45rem;"></small>
           <button type="button" id="placeDestinationPin" class="btn btn-ghost btn-sm" style="margin-top:.6rem;">Place pin at map center</button>
           <input type="hidden" name="lat" id="step2LatInput" value="<?= $hasSavedPin ? e((string)$initialLat) : '' ?>">
           <input type="hidden" name="lng" id="step2LngInput" value="<?= $hasSavedPin ? e((string)$initialLng) : '' ?>">
@@ -566,6 +587,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
       <div class="guided-review-box" style="margin-bottom:1rem;">
         <h3>Job Description</h3>
         <p id="step3ReviewNotes" style="margin:0;font-size:.9rem;color:var(--text-primary);"></p>
+        <p id="step3ReviewPhoto" style="margin:.45rem 0 0;font-size:.84rem;color:var(--text-secondary);" hidden></p>
       </div>
       <p class="guided-schedule-help">Final labor charges and applicable material costs will be provided in the worker's quotation for your approval. Requesting a quotation does not reserve an appointment or require payment.</p>
       <?php if ($cancellationPolicy): ?>
@@ -611,20 +633,23 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
       </div>
       <?php endif ?>
 
-      <div class="guided-step-footer">
-        <button type="button" class="btn btn-ghost" id="btnEditServiceDetails" style="border:1px solid var(--border);">← Edit service details</button>
+      <div class="guided-step-footer form-actions-bar is-sticky-mobile">
+        <button type="button" class="btn btn-ghost" id="btnEditServiceDetails" style="border:1px solid var(--border);">← Edit details</button>
         <button type="button" class="btn btn-ghost" id="btnBackToStep2" style="border:1px solid var(--border);">← Change worker</button>
         <button type="submit" class="btn btn-primary" id="btnSubmitQuotationRequest" <?= ($quotationRequestsEnabled && $declarationsComplete && !$cancellationPolicyUnavailable) ? '' : 'disabled' ?>>Request Quotation</button>
       </div>
     </section>
   </form>
+  <?php include __DIR__.'/../includes/worker_profile_modal.php'; ?>
 </div>
 
-<script id="discoveryConfig" type="application/json"><?= json_encode(['auto_search' => count($preselectedServices) > 0, 'boundary' => getBacolodBoundaryPolygon()], JSON_HEX_TAG | JSON_HEX_AMP) ?></script>
+<script id="discoveryConfig" type="application/json"><?= json_encode(['auto_search' => count($preselectedServices) > 0, 'boundary' => getBacolodBoundaryPolygon(), 'barangays' => getBacolodBarangayCoordinates()], JSON_HEX_TAG | JSON_HEX_AMP) ?></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/vendor/leaflet/leaflet.js"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/service_area.js"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/map_controller.js?v=<?= filemtime(__DIR__.'/../assets/js/map_controller.js') ?>"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/disclosure_motion.js?v=<?= filemtime(__DIR__.'/../assets/js/disclosure_motion.js') ?>"></script>
+<script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/pin_autofill.js?v=<?= filemtime(__DIR__.'/../assets/js/pin_autofill.js') ?>"></script>
+<script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/worker_profile_modal.js?v=<?= filemtime(__DIR__.'/../assets/js/worker_profile_modal.js') ?>"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/specific_discovery.js?v=<?= filemtime(__DIR__.'/../assets/js/specific_discovery.js') ?>"></script>
 <script type="application/x-fixitpro-shell-page">(() => { const cleanup = window.FixItDiscoveryMount(); window.FixItShellPage = { unmount: cleanup }; })();</script>
 <?php include __DIR__.'/../includes/footer.php';

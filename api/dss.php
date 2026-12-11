@@ -188,7 +188,7 @@ $sql = "
            wp.accepts_advance_booking,
            wp.service_lat, wp.service_lng,
            wp.service_radius_km,
-           wp.experience_years, wp.certifications,
+           wp.experience_years, wp.certifications, wp.availability_note,
            u.is_verified,
            EXISTS(
                SELECT 1 FROM bookings b
@@ -685,6 +685,7 @@ $result = array_map(function($w) use ($allSkillsByWorker, $reviewBreakdownByWork
     if ($cardsOnly) return $card;
     return $card + [
         'bio'                    => $w['bio'],
+        'availability_note'      => $w['availability_note'],
         'review_breakdown'       => $reviewBreakdownByWorker[(int)$w['id']] ?? [
             'punctuality'   => null,
             'quality'       => null,

@@ -239,7 +239,6 @@ function check(value, label) {
       await quotation.locator(`textarea[name="labor[${serviceId}][scope_note]"]`)
         .fill('Synthetic fixed quotation for the newly approved service.');
       await quotation.locator('#offer-duration-hours').fill('1');
-      await quotation.locator('#offer-duration-minutes').fill('0');
       await Promise.all([
         wp.waitForNavigation({ waitUntil: 'domcontentloaded' }),
         quotation.getByRole('button', { name: 'Send Quotation' }).click(),
@@ -338,28 +337,73 @@ function check(value, label) {
       await cp.getByRole('button', { name: 'Independently confirm physical arrival' }).click();
       const customerFirst = await (await customer.request.get(`${base}/api/booking_status.php?id=${fixture.bid}`)).json();
       check(customerFirst.customer_arrival_confirmed_at && !customerFirst.worker_arrival_confirmed_at && customerFirst.status === 'accepted', 'Customer confirmation alone cannot verify arrival');
+      await wp.bringToFront();
+      const customerArrivalNotice = wp.getByText('The customer has confirmed you are on-site.', { exact: false });
+      await customerArrivalNotice.waitFor({ state: 'visible', timeout: 15000 });
+      check(await customerArrivalNotice.isVisible(), 'Worker dashboard shows customer-first arrival feedback without reloading');
+      const directArrivalButton = wp.getByRole('button', { name: 'Confirm Arrival', exact: true });
+      await directArrivalButton.waitFor({ state: 'visible', timeout: 15000 });
+      check(await directArrivalButton.isVisible(), 'Worker can directly confirm after customer preconfirmation');
+      const manualArrivalFallback = wp.locator('[data-manual-arrival-fallback]');
+      await manualArrivalFallback.waitFor({ state: 'hidden', timeout: 15000 });
+      check(await manualArrivalFallback.isHidden(), 'Customer preconfirmation removes the strict GPS-only fallback warning');
+      await wp.screenshot({ path: path.join(output, 'worker_customer_first_arrival.png'), fullPage: true });
       const csrfToken = await wp.locator('input[name="csrf_token"]').first().inputValue();
-      const gps = await worker.request.post(`${base}/api/geofence.php`, { data: {
-        csrf_token: csrfToken, booking_id: fixture.bid, travel_started_at_ms: departed.travel_started_at_ms,
-        lat: 10.6765, lng: 122.9509, accuracy: 10, timestamp: Date.now(),
-      } });
-      const gpsResult = await gps.json();
-      check(gpsResult.success === true, `Existing worker location endpoint accepts fresh booking-bound GPS (${gps.status()})`);
-      await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`, { waitUntil: 'domcontentloaded' });
-      await wp.getByRole('button', { name: 'Confirm arrival with recent GPS' }).click();
-      const arrived = await (await customer.request.get(`${base}/api/booking_status.php?id=${fixture.bid}`)).json();
-      check(arrived.status === 'arrived' && arrived.tracking_eligible === false && arrived.mutual_arrival_verified_at && arrived.worker_arrival_method === 'gps', 'Both independent confirmations verify arrival and end tracking');
+      await cdp.send('Emulation.setGeolocationOverride', { latitude: 10.6775, longitude: 122.9509, accuracy: 10 });
+      let outOfRangeFix = null;
+      const outOfRangeDeadline = Date.now() + 12000;
+      while (Date.now() < outOfRangeDeadline) {
+        const location = await (await customer.request.get(`${base}/api/geofence.php?booking_id=${fixture.bid}`)).json();
+        if (location.state === 'live' && Math.abs(location.lat - 10.6775) < 0.0001) { outOfRangeFix = location; break; }
+        await wp.waitForTimeout(250);
+      }
+      check(outOfRangeFix !== null, 'Worker uploads a fresh GPS fix after the device location changes');
+      await wp.getByRole('button', { name: 'Confirm Arrival', exact: true }).click();
+      let arrived = null;
+      const arrivalDeadline = Date.now() + 15000;
+      while (Date.now() < arrivalDeadline) {
+        arrived = await (await customer.request.get(`${base}/api/booking_status.php?id=${fixture.bid}`)).json();
+        if (arrived.status === 'arrived') break;
+        await wp.waitForTimeout(250);
+      }
+      if (arrived?.status !== 'arrived') {
+        console.log('Arrival submission diagnostic:', JSON.stringify({
+          status: arrived,
+          alerts: await wp.locator('.alert-danger').allTextContents(),
+          gpsStatus: await wp.locator('#workerGpsStatus').innerText(),
+        }));
+      }
+      check(arrived.status === 'arrived' && arrived.tracking_eligible === false && arrived.mutual_arrival_verified_at
+        && arrived.worker_arrival_method === 'manual' && arrived.arrival_method === 'manual' && arrived.arrived_at,
+        'Customer-preconfirmed out-of-range GPS falls back to manual arrival and ends tracking');
       await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`, { waitUntil: 'domcontentloaded' });
       check(await wp.getByText('Both parties verified arrival.', { exact: false }).isVisible(), 'Worker sees verified arrival and Phase 4C work gate');
       check(await wp.getByText('Emergency / Safety Withdrawal', { exact: true }).isVisible(), 'Worker retains a post-arrival safety exit');
-      await cp.goto(`${base}/customer/tracking.php?id=${fixture.bid}`);
-      check(await cp.getByText('Mutual Arrival Verified').isVisible(), 'Customer sees compact verified arrival state');
+      await cp.getByText('Mutual Arrival Verified').waitFor({ state: 'visible', timeout: 15000 });
+      check(await cp.getByText('Mutual Arrival Verified').isVisible(), 'Open customer tracking page syncs to mutual arrival without manual reload');
       await cp.screenshot({ path: path.join(output, 'customer_arrived.png'), fullPage: true });
       const geoEnded = await (await customer.request.get(`${base}/api/geofence.php?booking_id=${fixture.bid}`)).json();
       check(geoEnded.state === 'tracking_ended', 'Precise location endpoint denies post-arrival tracking');
       await worker.request.post(`${base}/api/booking.php`, { form: { action: 'start', id: String(fixture.bid), csrf_token: csrfToken }, maxRedirects: 0 });
       const noWork = await (await customer.request.get(`${base}/api/booking_status.php?id=${fixture.bid}`)).json();
       check(noWork.status === 'arrived' && !noWork.started_at, 'Phase 4C work start remains blocked');
+      if (!journeyMode) {
+        await cp.getByRole('button', { name: 'Acknowledge On-Site Safety' }).click();
+        await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`);
+        await wp.getByRole('button', { name: 'Acknowledge On-Site Safety' }).click();
+        await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`);
+        await wp.getByRole('button', { name: 'Start Work', exact: true }).click();
+        await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`);
+        await wp.setViewportSize({ width: 683, height: 900 });
+        const quoteAction = wp.locator('#activeJobHandoffSection .role-worker-quote-action');
+        const completionReport = wp.locator('#activeJobHandoffSection .worker-itemized-completion-form');
+        const quoteBounds = await quoteAction.boundingBox();
+        const completionBounds = await completionReport.boundingBox();
+        check(quoteBounds !== null && quoteBounds.height <= 64
+          && completionBounds !== null && completionBounds.width > 300 && completionBounds.width > quoteBounds.width,
+          'Accepted quotation button stays compact and completion form spans the worker card at tablet width');
+        await wp.screenshot({ path: path.join(output, 'worker-in-progress-layout.png'), fullPage: true });
+      }
       if (journeyMode) {
         await cp.getByRole('button', { name: 'Acknowledge On-Site Safety' }).click();
         await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`);
@@ -370,6 +414,18 @@ function check(value, label) {
         await wp.getByRole('button', { name: 'Start Work', exact: true }).click();
         const started = await (await customer.request.get(`${base}/api/booking_status.php?id=${fixture.bid}`)).json();
         check(started.status === 'in_progress' && started.work_started_at, 'Worker starts authorized work after mutual safety');
+
+        await wp.goto(`${base}/worker/dashboard.php?booking_id=${fixture.bid}`);
+        await wp.setViewportSize({ width: 683, height: 900 });
+        const quoteAction = wp.locator('#activeJobHandoffSection .role-worker-quote-action');
+        const completionReport = wp.locator('#activeJobHandoffSection .worker-itemized-completion-form');
+        const quoteBounds = await quoteAction.boundingBox();
+        const completionBounds = await completionReport.boundingBox();
+        check(quoteBounds !== null && quoteBounds.height <= 64
+          && completionBounds !== null && completionBounds.width > 300 && completionBounds.width > quoteBounds.width,
+          'Accepted quotation button stays compact and completion form spans the worker card at tablet width');
+        await wp.screenshot({ path: path.join(output, 'worker-in-progress-layout.png'), fullPage: true });
+        await wp.setViewportSize({ width: 1280, height: 900 });
 
         await wp.goto(`${base}/quotation_requests.php?id=${fixture.bid}#on-site-variation`);
         const variation = wp.locator('#on-site-variation');

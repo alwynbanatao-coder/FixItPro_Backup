@@ -48,6 +48,38 @@ foreach ($allCatalogServices as $service) {
     }
 }
 
+$certsByCategory = [];
+foreach ($certs as $certItem) {
+    $cCatId = (int)($certItem['category_id'] ?? 0);
+    $certsByCategory[$cCatId][] = $certItem;
+}
+$credentialTypeLabels = [
+    'tesda_nc2' => 'TESDA NC II',
+    'tesda_nc3' => 'TESDA NC III',
+    'prc_license' => 'PRC License',
+    'denr_emb_clearance' => 'DENR EMB Clearance',
+    'other_unclassified' => 'Other Work / Training Certificate',
+];
+$categoryCredentialMeta = [];
+foreach ($categoriesMap as $catId => $catName) {
+    if (in_array((int)$catId, [1, 2], true)) {
+        $allowed = ['tesda_nc2', 'tesda_nc3', 'prc_license'];
+        $reqText = 'Requires verified TESDA ' . $catName . ' NC II/III (or applicable PRC license). Self-declarations and unrelated trades are not accepted.';
+    } elseif ((int)$catId === 6) {
+        $allowed = ['tesda_nc2', 'tesda_nc3', 'denr_emb_clearance'];
+        $reqText = 'Requires verified TESDA RAC Servicing NC II/III (and DENR EMB clearance where applicable).';
+    } else {
+        $allowed = ['tesda_nc2', 'tesda_nc3', 'other_unclassified'];
+        $reqText = 'Upload TESDA NC II/III for technical services, or work/training certificates for practical-experience services.';
+    }
+    $categoryCredentialMeta[(int)$catId] = [
+        'name' => $catName,
+        'allowed' => $allowed,
+        'requirement' => $reqText,
+    ];
+}
+$eligibilitySchemaReady = workerEligibilitySchemaReady($pdo);
+
 $policies = [
     'practical_experience' => 'Verified relevant experience, portfolio, references or training. TESDA certification is optional.',
     'technical_competency' => 'Relevant certification or equivalent documented technical competency where permitted. A self-declaration alone is insufficient.',
@@ -268,8 +300,60 @@ foreach ($allCatalogServices as $service) {
     <span class="badge badge-neutral"><?= $wCounts['unapplied'] ?> Available to apply</span>
     <span style="color:var(--text-muted);font-size:.82rem;">· Credentials: <?= $certSummary['approved'] ?> approved, <?= $certSummary['pending'] ?> pending</span>
   </div>
-  <a class="btn btn-outline btn-sm" href="<?= e(BASE_URL) ?>/worker/verification.php#trade-credentials">Manage Credentials</a>
+  <button type="button" class="btn btn-outline btn-sm" onclick="const d=document.getElementById('category-credentials');if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'});}">Manage Category Credentials</button>
 </section>
+
+<details class="card p6-disclosure" id="category-credentials" style="margin-bottom:1rem;">
+  <summary style="font-weight:700;">Category Trade Credentials <span class="badge badge-neutral tabular-nums" id="totalCategoryCredCount" style="margin-left:.4rem;"><?= count($certs) ?> uploaded</span></summary>
+  <p class="form-text" style="margin:.45rem 0 .85rem;">Upload supporting trade credentials directly for each service category below. Each category only accepts its designated credential types and immediately unlocks them inside your service applications.</p>
+  <div class="form-grid-2" style="gap:.85rem;">
+    <?php foreach ($categoryCredentialMeta as $catId => $meta):
+      $catCerts = $certsByCategory[$catId] ?? [];
+    ?>
+    <article class="card" data-cat-cred-card="<?= (int)$catId ?>" style="padding:.85rem;background:var(--bg-secondary);border:1px solid var(--border);margin:0;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.35rem;">
+        <strong style="font-size:.95rem;color:var(--text-primary);"><?= e($meta['name']) ?></strong>
+        <span class="badge <?= $catCerts ? 'badge-success' : 'badge-neutral' ?> tabular-nums" data-cat-cred-badge="<?= (int)$catId ?>"><?= count($catCerts) ?> uploaded</span>
+      </div>
+      <p class="form-text" style="margin:0 0 .6rem;font-size:.78rem;line-height:1.4;"><?= e($meta['requirement']) ?></p>
+      <div data-cat-cred-list="<?= (int)$catId ?>" style="display:flex;flex-direction:column;gap:.35rem;margin-bottom:.65rem;">
+        <?php if (!$catCerts): ?>
+        <p class="form-text" data-cat-cred-empty style="margin:0;font-size:.78rem;">No credentials uploaded for <?= e($meta['name']) ?> yet.</p>
+        <?php else: foreach ($catCerts as $cc): ?>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.4rem .55rem;border-radius:8px;background:var(--bg-card);border:1px solid var(--border);font-size:.8rem;">
+          <a href="<?= e(BASE_URL . '/api/serve_document.php?type=certification&id=' . (int)$cc['id']) ?>" target="_blank" style="font-weight:600;color:var(--text-primary);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><?= e($cc['cert_name']) ?></a>
+          <span class="badge <?= $cc['status']==='approved'?'badge-success':($cc['status']==='rejected'?'badge-danger':'badge-warning') ?>"><?= e(ucfirst($cc['status'])) ?></span>
+        </div>
+        <?php endforeach; endif; ?>
+      </div>
+      <details class="p6-disclosure" style="padding:.45rem .6rem;background:var(--bg-card);">
+        <summary style="font-size:.82rem;font-weight:700;min-height:32px;">+ Upload for <?= e($meta['name']) ?></summary>
+        <form class="js-cat-cred-form" data-category-id="<?= (int)$catId ?>" style="display:grid;gap:.5rem;margin-top:.55rem;">
+          <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+          <input type="hidden" name="category_id" value="<?= (int)$catId ?>">
+          <?php if ($eligibilitySchemaReady): ?>
+          <div>
+            <label for="cat_cred_type_<?= (int)$catId ?>" style="font-size:.78rem;font-weight:600;display:block;margin-bottom:.2rem;">Designated Credential Type *</label>
+            <select id="cat_cred_type_<?= (int)$catId ?>" name="credential_type" class="form-control" required>
+              <option value="">Choose a credential</option>
+              <?php foreach ($meta['allowed'] as $typeKey): ?>
+              <option value="<?= e($typeKey) ?>"><?= e($credentialTypeLabels[$typeKey] ?? $typeKey) ?></option>
+              <?php endforeach; ?>
+            </select>
+          </div>
+          <?php endif; ?>
+          <div>
+            <label for="cat_cred_file_<?= (int)$catId ?>" style="font-size:.78rem;font-weight:600;display:block;margin-bottom:.2rem;">Certificate File (JPG, PNG, PDF · max 5MB) *</label>
+            <input id="cat_cred_file_<?= (int)$catId ?>" type="file" name="certificate" class="form-control" accept="image/jpeg,image/png,application/pdf" required>
+          </div>
+          <p class="form-error js-cat-cred-error" hidden style="margin:0;font-size:.78rem;color:var(--color-danger);"></p>
+          <button type="submit" class="btn btn-primary btn-sm">Upload Credential</button>
+        </form>
+      </details>
+    </article>
+    <?php endforeach; ?>
+  </div>
+</details>
 
 <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin:1.25rem 0 .75rem;">
   <div>
@@ -383,8 +467,7 @@ foreach ($allCatalogServices as $service) {
         <p class="form-text" style="margin:.2rem 0 .75rem;">Set a starting price inside each approved labor range, then describe your evidence for each selected service.</p>
         <fieldset style="margin:0 0 1rem;">
           <legend style="font-size:.92rem;font-weight:700;">Supporting credentials and certificates</legend>
-          <p class="form-text" style="margin:.15rem 0 .55rem;">Choose documents once. They will be attached only to selected services that accept that credential.</p>
-          <?php if ($certs): ?>
+          <p class="form-text" style="margin:.15rem 0 .55rem;">Select existing credentials for this category below, or upload a new one right here without losing your progress.</p>
           <div class="wizard-credential-list" id="builderSharedCredentialList">
             <?php foreach ($certs as $credential): ?>
             <label class="wizard-credential-option" data-credential-id="<?= (int)$credential['id'] ?>" hidden>
@@ -396,10 +479,29 @@ foreach ($allCatalogServices as $service) {
             </label>
             <?php endforeach ?>
           </div>
-          <?php else: ?>
-          <div class="alert alert-warning" style="margin:0;">No credentials or work evidence have been uploaded. <a href="<?= e(BASE_URL) ?>/worker/verification.php?return=services#trade-credentials">Upload supporting documents</a> before applying.</div>
-          <?php endif ?>
-          <p id="wizardCredentialEmpty" class="form-text" role="status" hidden>No uploaded document matches the selected service requirements. <a href="<?= e(BASE_URL) ?>/worker/verification.php?return=services#trade-credentials">Upload supporting evidence</a>.</p>
+          <p id="wizardCredentialEmpty" class="form-text" role="status" hidden>No uploaded document matches the selected service requirements yet. Use the upload box below to add one now.</p>
+          <details class="p6-disclosure" id="wizardInlineUploadPanel" style="margin-top:.65rem;background:var(--bg-secondary);">
+            <summary style="font-size:.86rem;font-weight:700;">+ Upload credential for <span id="wizardUploadCatName">this category</span></summary>
+            <p id="wizardUploadCatReq" class="form-text" style="margin:.35rem 0 .6rem;font-size:.8rem;"></p>
+            <div class="form-grid-2" style="gap:.6rem;align-items:end;">
+              <?php if ($eligibilitySchemaReady): ?>
+              <div>
+                <label for="wizardUploadType" style="font-size:.8rem;font-weight:600;display:block;margin-bottom:.2rem;">Designated Credential Type *</label>
+                <select id="wizardUploadType" class="form-control">
+                  <option value="">Choose a credential</option>
+                </select>
+              </div>
+              <?php endif; ?>
+              <div>
+                <label for="wizardUploadFile" style="font-size:.8rem;font-weight:600;display:block;margin-bottom:.2rem;">Certificate File (JPG, PNG, PDF · max 5MB) *</label>
+                <input id="wizardUploadFile" type="file" class="form-control" accept="image/jpeg,image/png,application/pdf">
+              </div>
+            </div>
+            <p id="wizardUploadError" class="form-text" role="alert" hidden style="color:var(--color-danger);margin:.45rem 0 0;"></p>
+            <div style="display:flex;justify-content:flex-end;margin-top:.65rem;">
+              <button type="button" class="btn btn-primary btn-sm" id="wizardUploadBtn">Upload &amp; Attach Now</button>
+            </div>
+          </details>
           <div id="builderCredentialAssignments" hidden></div>
         </fieldset>
         <div class="wizard-selected-services" id="builderSelectedServices" aria-live="polite"></div>
@@ -592,7 +694,7 @@ foreach ($allCatalogServices as $service) {
           </label>
           <?php endforeach ?>
         </div>
-        <p id="ctxEditNoCredentials" class="form-text" hidden>No uploaded document currently matches this service. <a href="<?= e(BASE_URL) ?>/worker/verification.php?return=services#trade-credentials">Upload supporting evidence</a>.</p>
+        <p id="ctxEditNoCredentials" class="form-text" hidden>No uploaded document currently matches this service. <a href="#category-credentials" onclick="document.getElementById('specEditModal').hidden=true;const d=document.getElementById('category-credentials');if(d)d.open=true;">Upload supporting evidence in Category Trade Credentials</a>.</p>
       </fieldset>
       <p style="font-size:.82rem;color:var(--text-muted);margin:0 0 .85rem;">Changing qualification evidence requires a fresh review and deactivates this service until approved. Use Save price on the service card for a price-only change.</p>
       <div style="display:flex;justify-content:flex-end;gap:.5rem;">
@@ -622,6 +724,18 @@ foreach ($allCatalogServices as $service) {
   const countBadge = document.getElementById('builderSelectedCount');
   const draftKey = 'fixitpro-service-application-draft-<?= $workerId ?>';
   const requirementData = <?= json_encode($categoryRequirements, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) ?>;
+  const categoryCredentialMeta = <?= json_encode($categoryCredentialMeta, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) ?>;
+  const credentialTypeLabels = <?= json_encode($credentialTypeLabels, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) ?>;
+  const credentialUploadUrl = <?= json_encode(BASE_URL . '/api/worker_credentials.php', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) ?>;
+  const csrfTokenValue = <?= json_encode(csrf(), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_THROW_ON_ERROR) ?>;
+  const sharedCredentialList = document.getElementById('builderSharedCredentialList');
+  const wizardUploadCatName = document.getElementById('wizardUploadCatName');
+  const wizardUploadCatReq = document.getElementById('wizardUploadCatReq');
+  const wizardUploadType = document.getElementById('wizardUploadType');
+  const wizardUploadFile = document.getElementById('wizardUploadFile');
+  const wizardUploadError = document.getElementById('wizardUploadError');
+  const wizardUploadBtn = document.getElementById('wizardUploadBtn');
+  const wizardInlineUploadPanel = document.getElementById('wizardInlineUploadPanel');
   const completedServiceIds = <?= json_encode($batchSuccessfulIds, JSON_THROW_ON_ERROR) ?>.map(String);
   let currentStep = 1;
   let activeCategoryId = '';
@@ -796,10 +910,167 @@ foreach ($allCatalogServices as $service) {
     document.getElementById('wizardNext').disabled = !categoryId;
   }
 
+  function syncWizardUploadForCategory(categoryId) {
+    const meta = categoryCredentialMeta[String(categoryId)] || categoryCredentialMeta[Number(categoryId)] || null;
+    if (wizardUploadCatName) wizardUploadCatName.textContent = meta ? meta.name : 'this category';
+    if (wizardUploadCatReq) wizardUploadCatReq.textContent = meta ? meta.requirement : '';
+    if (wizardUploadType && meta) {
+      wizardUploadType.innerHTML = '<option value="">Choose a credential</option>';
+      (meta.allowed || []).forEach(typeKey => {
+        const opt = document.createElement('option');
+        opt.value = typeKey;
+        opt.textContent = credentialTypeLabels[typeKey] || typeKey;
+        wizardUploadType.appendChild(opt);
+      });
+    }
+    if (wizardUploadError) { wizardUploadError.hidden = true; wizardUploadError.textContent = ''; }
+  }
+
+  function registerUploadedCredential(cred, matchingServiceIds, autoCheck) {
+    const idStr = String(cred.id);
+    const matchSet = new Set((matchingServiceIds || []).map(String));
+    serviceChecks.forEach(check => {
+      if (matchSet.has(String(check.dataset.sid || check.value))) {
+        const list = JSON.parse(check.dataset.credentialIds || '[]').map(String);
+        if (!list.includes(idStr)) {
+          list.push(idStr);
+          check.dataset.credentialIds = JSON.stringify(list);
+        }
+      }
+    });
+    if (sharedCredentialList && !sharedCredentialList.querySelector(`[data-credential-id="${idStr}"]`)) {
+      const label = document.createElement('label');
+      label.className = 'wizard-credential-option';
+      label.dataset.credentialId = idStr;
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.name = 'shared_credentials[]';
+      input.value = idStr;
+      if (autoCheck) input.checked = true;
+      const span = document.createElement('span');
+      const strong = document.createElement('strong');
+      strong.textContent = cred.cert_name || 'Credential';
+      const small = document.createElement('small');
+      const statusText = (cred.status || 'pending').charAt(0).toUpperCase() + (cred.status || 'pending').slice(1);
+      small.textContent = (cred.category_name || 'General') + ' · ' + statusText + (cred.expiry_date ? ' · Exp: ' + cred.expiry_date : '');
+      span.append(strong, small);
+      label.append(input, span);
+      sharedCredentialList.prepend(label);
+      credentialOptions.push(label);
+    }
+    const catList = document.querySelector(`[data-cat-cred-list="${cred.category_id}"]`);
+    if (catList) {
+      catList.querySelector('[data-cat-cred-empty]')?.remove();
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.4rem .55rem;border-radius:8px;background:var(--bg-card);border:1px solid var(--border);font-size:.8rem;';
+      const link = document.createElement('a');
+      link.href = cred.view_url || '#';
+      link.target = '_blank';
+      link.style.cssText = 'font-weight:600;color:var(--text-primary);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      link.textContent = cred.cert_name || 'Credential';
+      const badge = document.createElement('span');
+      badge.className = 'badge badge-warning';
+      badge.textContent = 'Pending';
+      row.append(link, badge);
+      catList.prepend(row);
+    }
+    const catBadge = document.querySelector(`[data-cat-cred-badge="${cred.category_id}"]`);
+    if (catBadge) {
+      const nextCount = (parseInt(catBadge.textContent, 10) || 0) + 1;
+      catBadge.textContent = nextCount + ' uploaded';
+      catBadge.className = 'badge badge-success tabular-nums';
+    }
+    const totalBadge = document.getElementById('totalCategoryCredCount');
+    if (totalBadge) {
+      const nextTotal = (parseInt(totalBadge.textContent, 10) || 0) + 1;
+      totalBadge.textContent = nextTotal + ' uploaded';
+    }
+    syncCredentialAssignments();
+    saveDraft();
+  }
+
+  async function uploadCategoryCredential({ categoryId, credentialType, fileInput, errorEl, submitBtn, autoCheck }) {
+    if (errorEl) { errorEl.hidden = true; errorEl.textContent = ''; }
+    if (!categoryId) {
+      if (errorEl) { errorEl.textContent = 'Please select a category first.'; errorEl.hidden = false; }
+      return false;
+    }
+    if (credentialType !== null && !credentialType) {
+      if (errorEl) { errorEl.textContent = 'Please choose a designated credential type for this category.'; errorEl.hidden = false; }
+      return false;
+    }
+    if (!fileInput || !fileInput.files || !fileInput.files.length) {
+      if (errorEl) { errorEl.textContent = 'Please choose a JPG, PNG, or PDF certificate file.'; errorEl.hidden = false; }
+      return false;
+    }
+    const origText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) { submitBtn.disabled = true; submitBtn.textContent = 'Uploading…'; }
+    try {
+      const fd = new FormData();
+      fd.append('csrf_token', csrfTokenValue);
+      fd.append('category_id', String(categoryId));
+      if (credentialType) fd.append('credential_type', credentialType);
+      fd.append('certificate', fileInput.files[0]);
+      const resp = await fetch(credentialUploadUrl, { method: 'POST', body: fd, credentials: 'same-origin' });
+      const data = await resp.json();
+      if (!resp.ok || !data.success || !data.credential) {
+        throw new Error(data.error || 'Could not upload credential.');
+      }
+      registerUploadedCredential(data.credential, data.matching_service_ids || [], autoCheck);
+      fileInput.value = '';
+      if (window.FixItToast) {
+        window.FixItToast.show({ type: 'success', title: 'Credential uploaded', message: data.message || 'Ready to attach to your application.' });
+      }
+      return true;
+    } catch (err) {
+      if (errorEl) { errorEl.textContent = err.message || 'Upload failed. Please try again.'; errorEl.hidden = false; }
+      return false;
+    } finally {
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = origText; }
+    }
+  }
+
+  wizardUploadBtn?.addEventListener('click', async () => {
+    const ok = await uploadCategoryCredential({
+      categoryId: activeCategoryId,
+      credentialType: wizardUploadType ? wizardUploadType.value : null,
+      fileInput: wizardUploadFile,
+      errorEl: wizardUploadError,
+      submitBtn: wizardUploadBtn,
+      autoCheck: true,
+    });
+    if (ok && wizardInlineUploadPanel) wizardInlineUploadPanel.open = false;
+  });
+
+  document.querySelectorAll('.js-cat-cred-form').forEach(form => {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const catId = form.dataset.categoryId || '';
+      const typeSelect = form.querySelector('select[name="credential_type"]');
+      const fileInput = form.querySelector('input[type="file"]');
+      const errEl = form.querySelector('.js-cat-cred-error');
+      const btn = form.querySelector('button[type="submit"]');
+      const ok = await uploadCategoryCredential({
+        categoryId: catId,
+        credentialType: typeSelect ? typeSelect.value : null,
+        fileInput,
+        errorEl: errEl,
+        submitBtn: btn,
+        autoCheck: String(catId) === String(activeCategoryId),
+      });
+      if (ok) {
+        if (typeSelect) typeSelect.value = '';
+        const det = form.closest('details');
+        if (det) det.open = false;
+      }
+    });
+  });
+
   function applyServiceCategory() {
     serviceList.querySelectorAll('[data-builder-cat]').forEach(label => {
       label.hidden = label.dataset.builderCat !== activeCategoryId;
     });
+    syncWizardUploadForCategory(activeCategoryId);
     readCategoryRequirements(activeCategoryId);
     restoreCategoryDraft(activeCategoryId);
     const hasServices = Array.from(serviceList.querySelectorAll('[data-builder-cat]')).some(label => label.dataset.builderCat === activeCategoryId);

@@ -63,6 +63,16 @@
 }
 .role-worker-quote-entry .btn { box-sizing: border-box; }
 
+#activeJobHandoffSection .active-job-quick-actions > .active-job-action-btn {
+  align-self: start;
+}
+
+#activeJobHandoffSection .active-job-quick-actions > .worker-itemized-completion-form,
+#activeJobHandoffSection .active-job-quick-actions > .worker-settlement-panel {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 #activeJobHandoffSection,
 #incoming-requests,
 #today-title,

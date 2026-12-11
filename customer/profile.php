@@ -346,9 +346,11 @@ include __DIR__ . '/../includes/header.php';
         </div>
       </div>
 
-      <button type="submit" class="btn btn-primary profile-save" style="margin-top:1rem;display:inline-flex;align-items:center;gap:6px;">
-        <?= svgIcon('checkmark', 16) ?> Save Changes
-      </button>
+      <div class="form-actions-bar is-sticky-mobile">
+        <button type="submit" class="btn btn-primary profile-save" style="display:inline-flex;align-items:center;gap:6px;">
+          <?= svgIcon('checkmark', 16) ?> Save Changes
+        </button>
+      </div>
     </form>
   </div>
 </div>
@@ -402,16 +404,20 @@ include __DIR__ . '/../includes/header.php';
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/service_area.js"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/map_controller.js?v=<?= filemtime(__DIR__ . '/../assets/js/map_controller.js') ?>"></script>
 <script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/profile_address_lookup.js?v=<?= filemtime(__DIR__ . '/../assets/js/profile_address_lookup.js') ?>"></script>
+<script type="application/x-fixitpro-shell-dependency" src="<?= e(BASE_URL) ?>/assets/js/pin_autofill.js?v=<?= filemtime(__DIR__ . '/../assets/js/pin_autofill.js') ?>"></script>
 <script type="application/x-fixitpro-shell-page">
 (function () {
   let map = null;
   let addressLookup = null;
+  let pinAutofill = null;
   window.FixItShellPage = {
     unmount() {
       addressLookup?.destroy();
+      pinAutofill?.cancel();
       map?.remove();
       map = null;
       addressLookup = null;
+      pinAutofill = null;
     }
   };
   const mapElement = document.getElementById('customerProfileMap');
@@ -430,13 +436,21 @@ include __DIR__ . '/../includes/header.php';
   const polygon = <?= json_encode(getBacolodBoundaryPolygon(), JSON_UNESCAPED_SLASHES) ?>;
   const land = <?= json_encode(getBacolodLandDisplay(), JSON_UNESCAPED_SLASHES) ?>;
   const barangayCoordinates = <?= json_encode(getBacolodBarangayCoordinates(), JSON_UNESCAPED_SLASHES) ?>;
-  addressLookup = window.FixItProfileAddressLookup?.create({
+  const hasPrivateGeocoder = <?= json_encode(is_string(PRIVATE_REVERSE_GEOCODER_URL) && trim(PRIVATE_REVERSE_GEOCODER_URL) !== '') ?>;
+  addressLookup = hasPrivateGeocoder ? (window.FixItProfileAddressLookup?.create({
     endpoint: <?= json_encode(BASE_URL . '/api/reverse_geocode.php', JSON_UNESCAPED_SLASHES) ?>,
     csrfToken: document.querySelector('.profile-form input[name="csrf_token"]')?.value || '',
     houseInput: document.getElementById('default_house'),
     streetInput: document.getElementById('address'),
     barangaySelect: document.getElementById('default_barangay'),
     status: geocodeStatus
+  }) || null) : null;
+  pinAutofill = window.FixItPinAutofill?.create({
+    barangaySelect: document.getElementById('default_barangay'),
+    streetInput: document.getElementById('address'),
+    landmarkInput: document.getElementById('default_house'),
+    barangayCoordinates,
+    statusEl: geocodeStatus
   }) || null;
   const initialLat = Number(latInput.value);
   const initialLng = Number(lngInput.value);
@@ -462,7 +476,10 @@ include __DIR__ . '/../includes/header.php';
     latInput.value = lat.toFixed(8);
     lngInput.value = lng.toFixed(8);
     if (marker) marker.setLatLng([lat, lng]);
-    else marker = L.marker([lat, lng], {draggable: true}).addTo(map);
+    else {
+      const pinIcon = window.FixItMap?.pinIcon?.('#EA580C');
+      marker = L.marker([lat, lng], pinIcon ? {draggable: true, icon: pinIcon} : {draggable: true}).addTo(map);
+    }
     marker.off('dragend', onMarkerDrag);
     marker.on('dragend', onMarkerDrag);
     status.className = 'pin-status-pill is-confirmed';
@@ -472,13 +489,17 @@ include __DIR__ . '/../includes/header.php';
     if (!preserveConfirmation) confirmation.checked = false;
     confirmation.disabled = false;
     checkAddressPin(customGeocodeText);
-    if (!preserveConfirmation && !skipReverseLookup) addressLookup?.lookup(lat, lng);
+    if (!preserveConfirmation && !skipReverseLookup) {
+      if (hasPrivateGeocoder && addressLookup) addressLookup.lookup(lat, lng);
+      else pinAutofill?.lookup(lat, lng);
+    }
   }
 
   const onMarkerDrag = () => {
     const point = marker.getLatLng();
     if (!window.FixItServiceArea.contains(point.lat, point.lng, polygon)) {
       addressLookup?.cancel();
+      pinAutofill?.cancel();
       marker.setLatLng([Number(latInput.value), Number(lngInput.value)]);
       status.textContent = 'That pin is outside Bacolod City. Choose a location inside the boundary.';
       if (geocodeStatus) {
@@ -494,6 +515,7 @@ include __DIR__ . '/../includes/header.php';
 
   const onAddressTextEdit = () => {
     addressLookup?.cancel();
+    pinAutofill?.cancel();
     confirmation.checked = false;
     confirmation.disabled = false;
     status.className = 'pin-status-pill is-warning';
@@ -510,6 +532,7 @@ include __DIR__ . '/../includes/header.php';
   const barangaySelect = document.getElementById('default_barangay');
   barangaySelect?.addEventListener('change', () => {
     addressLookup?.cancel();
+    pinAutofill?.cancel();
     confirmation.checked = false;
     confirmation.disabled = false;
     const barangay = barangaySelect.value;
@@ -542,6 +565,7 @@ include __DIR__ . '/../includes/header.php';
 
   map.on('click', event => {
     addressLookup?.cancel();
+    pinAutofill?.cancel();
     const {lat, lng} = event.latlng;
     if (!window.FixItServiceArea.contains(lat, lng, polygon)) {
       latInput.value = '';

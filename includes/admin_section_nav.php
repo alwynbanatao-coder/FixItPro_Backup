@@ -14,6 +14,7 @@ if (!function_exists('adminSectionNav')) {
             'identity' => ['Identity', '/admin/verifications.php?type=verification', (int)($counts['identity'] ?? 0)],
             'credentials' => ['Credentials', '/admin/verifications.php?type=certification', (int)($counts['credentials'] ?? 0)],
             'services' => ['Service applications', '/admin/verifications.php?specific_services=1', (int)($counts['service_apps'] ?? 0)],
+            'portfolio' => ['Portfolio', '/admin/portfolio.php', (int)($counts['portfolio'] ?? 0)],
             'complaints' => ['Complaints & disputes', '/admin/complaints.php', (int)($counts['complaints'] ?? 0)],
             'accountability' => ['Accountability', '/admin/accountability.php', (int)($counts['accountability_pending'] ?? 0) + (int)($counts['settlements_pending'] ?? 0)],
             'moderation' => ['Moderation', '/admin/reviews.php', (int)($counts['review_reports'] ?? 0)],

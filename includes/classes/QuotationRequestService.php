@@ -6,6 +6,7 @@ require_once __DIR__.'/BookingCancellation.php';
 require_once __DIR__.'/SpecificQuoteTravelService.php';
 require_once __DIR__.'/AppointmentValidator.php';
 require_once __DIR__.'/../customer_declarations.php';
+require_once __DIR__.'/../upload_helper.php';
 require_once __DIR__.'/ScopeReviewService.php';
 
 /** Staged request, offer, acceptance and atomic reservation workflow. */
@@ -158,8 +159,17 @@ final class QuotationRequestService {
         }
         return $name;
     }
-    public function create(array $in):int {
-        return $this->atomic(function()use($in){
+    public function create(array $in, ?array $files = null):int {
+        $jobPhotoPath = null;
+        if ($files !== null && isset($files['job_photo']) && (int)($files['job_photo']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_NO_FILE) {
+            try {
+                $jobPhotoPath = handleSecureUpload($files['job_photo'], 'jobs', ['image/jpeg', 'image/png', 'image/webp']);
+            } catch (RuntimeException $e) {
+                throw new DomainException($e->getMessage(), 422);
+            }
+        }
+        try {
+        return $this->atomic(function()use($in, $jobPhotoPath):int{
             if(!AppointmentValidator::schedulingPreferencesEnabled($this->p))throw new DomainException('Flexible scheduling is unavailable until its isolated schema migration is applied.',503);
             $u=$this->actor('customer');assertCustomerProfileAddressComplete($this->p,(int)$u['id']);assertCustomerDeclarations($this->p,(int)$u['id']);
             $cancellationPolicy=BookingCancellation::enrollment($this->p);
@@ -212,6 +222,7 @@ final class QuotationRequestService {
             $bookingColumns='customer_id,worker_id,category_id,scheduled_at,address,lat,lng,destination_confirmed,status,booking_model,notes,request_key,request_fingerprint,service_barangay,service_street,service_house_or_landmark,recipient_name,recipient_phone,recipient_consent_at';
             $bookingValues="?,?,NULL,?,?,?,?,1,'quotation_pending','specific_quote',?,?,?,?,?,?,?,?,?";
             $bookingParams=[$u['id'],$worker,$at,$street.', '.$landmark.', '.$barangay.', Bacolod City',$in['lat'],$in['lng'],$description,$key,$fingerprint,$barangay,$street,$landmark,$recipient,$phone,$recipient?date('Y-m-d H:i:s'):null];
+            if($jobPhotoPath!==null){$bookingColumns.=',job_photo';$bookingValues.=',?';$bookingParams[]=$jobPhotoPath;}
             if($cancellationPolicy){$bookingColumns.=',cancellation_policy_version';$bookingValues.=',?';$bookingParams[]=$cancellationPolicy['version'];}
             $this->p->prepare("INSERT INTO bookings($bookingColumns) VALUES ($bookingValues)")->execute($bookingParams);
             $id=(int)$this->p->lastInsertId();$insert=$this->p->prepare('INSERT INTO booking_requested_services(booking_id,service_id,service_name_snapshot,quantity,quantity_unit) SELECT ?,id,name,?,COALESCE(reference_price_unit,\'Job\') FROM service_catalog WHERE id=? AND is_active=1 AND available_for_new_bookings=1');
@@ -222,6 +233,12 @@ final class QuotationRequestService {
                 ->execute([$id,$mode,$preferredDate,$preferredPeriod,$requestedAt,$at]);
             $b=$this->booking($id,'customer',(int)$u['id']);$this->event($b,(int)$u['id'],'customer','Specific-service request received','Review services and prepare a fixed quotation.',(int)$worker,"quote-request:$id");return $id;
         });
+        } catch (Throwable $e) {
+            if ($jobPhotoPath !== null) {
+                @unlink(dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($jobPhotoPath, '/')));
+            }
+            throw $e;
+        }
     }
 
     public function expireUnansweredRequest(int $bookingId, ?int $now = null): bool {
@@ -679,17 +696,31 @@ final class QuotationRequestService {
         foreach($b['services'] as &$requested)$requested['eligibility']=$manager->eligibility($profile,(int)$requested['service_id'],true,substr($b['scheduled_at'],0,10));unset($requested);
         $q=$this->p->prepare('SELECT * FROM booking_quotations WHERE booking_id=? ORDER BY version DESC');$q->execute([$bid]);$b['quotes']=$q->fetchAll();
         $quoteById=[];
+        $quoteIds=array_map(static fn(array $quote):int=>(int)$quote['id'],$b['quotes']);
+        $quoteServicesById=[];$quoteItemsById=[];$quoteTotalsById=[];
+        if($quoteIds){
+            $quoteIdPlaceholders=implode(',',array_fill(0,count($quoteIds),'?'));
+            $qs=$this->p->prepare("SELECT * FROM booking_quotation_services WHERE quotation_id IN ({$quoteIdPlaceholders}) ORDER BY quotation_id,service_id");
+            $qs->execute($quoteIds);
+            foreach($qs->fetchAll(PDO::FETCH_ASSOC) as $service)$quoteServicesById[(int)$service['quotation_id']][]=$service;
+            $qi=$this->p->prepare("SELECT * FROM booking_quotation_items WHERE quotation_id IN ({$quoteIdPlaceholders}) ORDER BY quotation_id,item_type,id");
+            $qi->execute($quoteIds);
+            foreach($qi->fetchAll(PDO::FETCH_ASSOC) as $item)$quoteItemsById[(int)$item['quotation_id']][]=$item;
+            $totals=$this->p->prepare("SELECT quotation_id,item_type,COALESCE(SUM(line_amount),0) AS subtotal FROM booking_quotation_items WHERE quotation_id IN ({$quoteIdPlaceholders}) GROUP BY quotation_id,item_type");
+            $totals->execute($quoteIds);
+            foreach($totals->fetchAll(PDO::FETCH_ASSOC) as $subtotal)$quoteTotalsById[(int)$subtotal['quotation_id']][]=$subtotal;
+        }
         foreach($b['quotes'] as &$quote){
+            $quoteId=(int)$quote['id'];
             $quote['effective_status']=$quote['status']==='offered'&&$quote['expires_at']<=date('Y-m-d H:i:s')?'expired':$quote['status'];
-            $qs=$this->p->prepare('SELECT * FROM booking_quotation_services WHERE quotation_id=? ORDER BY service_id');$qs->execute([$quote['id']]);$quote['services']=$qs->fetchAll();
-            $qi=$this->p->prepare('SELECT * FROM booking_quotation_items WHERE quotation_id=? ORDER BY item_type,id');$qi->execute([$quote['id']]);$quote['items']=$qi->fetchAll();
-            $totals=$this->p->prepare("SELECT item_type,COALESCE(SUM(line_amount),0) AS subtotal FROM booking_quotation_items WHERE quotation_id=? GROUP BY item_type");$totals->execute([$quote['id']]);
+            $quote['services']=$quoteServicesById[$quoteId]??[];
+            $quote['items']=$quoteItemsById[$quoteId]??[];
             $quote['labor_subtotal']='0.00';$quote['materials_subtotal']='0.00';
-            foreach($totals->fetchAll(PDO::FETCH_ASSOC) as $subtotal){
+            foreach($quoteTotalsById[$quoteId]??[] as $subtotal){
                 if($subtotal['item_type']==='labor')$quote['labor_subtotal']=(string)$subtotal['subtotal'];
                 if($subtotal['item_type']==='material')$quote['materials_subtotal']=(string)$subtotal['subtotal'];
             }
-            $quoteById[(int)$quote['id']]=$quote;
+            $quoteById[$quoteId]=$quote;
         }unset($quote);
         foreach($b['quotes'] as &$quote){
             $baseId=(int)($quote['supersedes_quotation_id']??0);

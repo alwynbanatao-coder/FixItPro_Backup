@@ -34,9 +34,18 @@ function notificationDestination(array $notification,string $role,?PDO $pdo=null
         if ($pdo !== null && $userId !== null && !notificationAccessibleBooking($pdo, $quoteBookingId, $role, $userId)) {
             return BASE_URL . ($role === 'admin' ? '/admin/bookings.php' : '/quotation_requests.php');
         }
-        return BASE_URL . '/quotation_requests.php?id=' . $quoteBookingId;
+        return BASE_URL . '/quotation_requests.php?booking_id=' . $quoteBookingId;
     }
-    if($role==='customer'&&preg_match('/^booking:([1-9][0-9]*):5d:/',$key,$m))return BASE_URL.'/customer/tracking.php?id='.$m[1];
+    if ($role === 'customer'
+        && preg_match('/^(?:quote-(?!request:)|5b-settle-)/', $key)
+        && preg_match('/\bBooking #([1-9]\d*)\b/', (string)($notification['message'] ?? ''), $m)) {
+        $bookingId = (int)$m[1];
+        if ($pdo !== null && $userId !== null && !notificationAccessibleBooking($pdo, $bookingId, $role, $userId)) {
+            return BASE_URL . '/customer/history.php';
+        }
+        return BASE_URL . '/customer/tracking.php?booking_id=' . $bookingId;
+    }
+    if($role==='customer'&&preg_match('/^booking:([1-9][0-9]*):5d:/',$key,$m))return BASE_URL.'/customer/tracking.php?booking_id='.$m[1];
     if($role==='worker'&&preg_match('/^booking:([1-9][0-9]*):5d:/',$key,$m))return BASE_URL.'/worker/dashboard.php?booking_id='.$m[1];
     if(preg_match('/^chat:(\d+):/',$key,$m))return BASE_URL.'/chat.php?booking_id='.$m[1];
     if($role==='admin'&&preg_match('/^complaint:([1-9]\d*):filed:admin:/',$key,$m))return BASE_URL.'/admin/complaints.php?tab=complaints&edit='.$m[1];
@@ -45,9 +54,18 @@ function notificationDestination(array $notification,string $role,?PDO $pdo=null
     if($role==='worker'&&preg_match('/^booking:([1-9]\d*):cancellation:/',$key,$m))return BASE_URL.'/worker/dashboard.php?booking_id='.$m[1].'#booking-cancellation-'.$m[1];
     if($role==='worker'&&preg_match('/^booking:([1-9]\d*):payment_/',$key,$m))return BASE_URL.'/worker/dashboard.php?booking_id='.$m[1].'#selected-job-update';
     if($role==='admin'&&preg_match('/^watchdog:booking:([1-9]\d*):/',$key,$m))return BASE_URL.'/admin/bookings.php?q='.$m[1];
-    if($role==='customer'&&preg_match('/^booking:([1-9]\d*):manual_arrival_requested:[1-9]\d*$/D',$key,$m))return BASE_URL.'/customer/tracking.php?id='.$m[1];
-    if($role==='customer'&&preg_match('/^booking:([1-9]\d*):(?:accepted|travel_started):[1-9]\d*$/D',$key,$m))return BASE_URL.'/customer/tracking.php?id='.$m[1];
-    if(preg_match('/^booking:(\d+):/',$key,$m))return BASE_URL.($role==='worker'?'/worker/dashboard.php?booking_id='.$m[1].'#booking-'.$m[1]:($role==='admin'?'/admin/bookings.php?q='.$m[1]:'/customer/history.php#booking-'.$m[1]));
+    if($role==='customer'&&preg_match('/^booking:([1-9]\d*):manual_arrival_requested:[1-9]\d*$/D',$key,$m))return BASE_URL.'/customer/tracking.php?booking_id='.$m[1];
+    if($role==='customer'&&preg_match('/^booking:([1-9]\d*):(?:accepted|travel_started):[1-9]\d*$/D',$key,$m))return BASE_URL.'/customer/tracking.php?booking_id='.$m[1];
+    if(preg_match('/^booking:(\d+):/',$key,$m)) {
+        if ($role === 'customer') {
+            $bookingId = (int)$m[1];
+            if ($pdo !== null && $userId !== null && !notificationAccessibleBooking($pdo, $bookingId, $role, $userId)) {
+                return BASE_URL . '/customer/history.php';
+            }
+            return BASE_URL . '/customer/tracking.php?booking_id=' . $bookingId;
+        }
+        return BASE_URL . ($role === 'worker' ? '/worker/dashboard.php?booking_id=' . $m[1] . '#booking-' . $m[1] : '/admin/bookings.php?q=' . $m[1]);
+    }
     if (preg_match('/^booking-sla:([1-9]\d*):(customer|worker)$/D', $key, $m)) {
         $bookingId = (int)$m[1];
         $participantRole = $m[2];

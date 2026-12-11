@@ -185,7 +185,7 @@ include __DIR__ . '/includes/header.php';
                   <span>No reviews yet</span>
                 <?php endif; ?>
                 <span>•</span>
-                <span style="color:#10B981;font-weight:500;">Bacolod City</span>
+                <span style="color:var(--color-success);font-weight:500;">Bacolod City</span>
               </div>
             </div>
           </div>

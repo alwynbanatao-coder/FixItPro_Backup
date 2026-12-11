@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/audit.php';
+require_once __DIR__ . '/../includes/admin_section_nav.php';
 requireLogin(ROLE_ADMIN);
 
 $pdo = getDB();
@@ -219,11 +220,7 @@ include __DIR__ . '/../includes/header.php';
   </div>
 </div>
 
-<nav class="admin-section-nav" aria-label="Moderation pages">
-  <a class="admin-section-link" href="<?= BASE_URL ?>/admin/reviews.php">Reviews</a>
-  <a class="admin-section-link is-active" aria-current="page" href="<?= BASE_URL ?>/admin/portfolio.php">Portfolio</a>
-  <a class="admin-section-link" href="<?= BASE_URL ?>/admin/complaints.php?tab=reports">Reported reviews</a>
-</nav>
+<?php adminSectionNav('portfolio'); ?>
 
 <?php $errorFlash = getFlash('error'); if ($errorFlash): ?><div class="alert alert-danger alert-persistent" role="alert" aria-live="polite"><?= e($errorFlash) ?></div><?php endif; ?>
 <?php $successFlash = getFlash('success'); if ($successFlash): ?><div class="alert alert-success" role="status"><?= e($successFlash) ?></div><?php endif; ?>

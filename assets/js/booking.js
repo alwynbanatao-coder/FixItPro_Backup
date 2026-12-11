@@ -313,8 +313,29 @@ function clearSlotSelection() {
         b.classList.remove('active');
         b.setAttribute('aria-checked', 'false');
     });
+    syncSlotRadioState();
     const sumBox = document.getElementById('selectedSlotSummary');
     if (sumBox) sumBox.style.display = 'none';
+}
+
+function syncSlotRadioState(container = document.getElementById('slotsContainer')) {
+    if (!container) return;
+    const radios = Array.from(container.querySelectorAll('.slot-btn'));
+    if (!radios.length) {
+        container.removeAttribute('role');
+        container.removeAttribute('aria-label');
+        return;
+    }
+
+    container.setAttribute('role', 'radiogroup');
+    container.setAttribute('aria-label', 'Available appointment times');
+    const enabledRadios = radios.filter(radio => !radio.disabled);
+    const selected = enabledRadios.find(radio => radio.getAttribute('aria-checked') === 'true');
+    const tabStop = selected || enabledRadios[0];
+    radios.forEach(radio => {
+        radio.setAttribute('aria-checked', String(radio === selected));
+        radio.tabIndex = radio === tabStop ? 0 : -1;
+    });
 }
 
 function selectWorker(workerObj) {
@@ -1865,6 +1886,8 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
     const countLabel = document.getElementById('slotsHeaderCount');
     if (!container) return;
 
+    container.removeAttribute('role');
+    container.removeAttribute('aria-label');
     if (slotAbortController) {
         slotAbortController.abort();
     }
@@ -1954,8 +1977,8 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
                 btn.className = 'slot-btn';
                 btn.setAttribute('role', 'radio');
                 btn.setAttribute('aria-label', `${slot.label} ${slot.status}`);
-
                 const isSelected = selectedSlotDatetime === slot.datetime;
+                btn.setAttribute('aria-checked', String(isSelected));
                 if (isSelected) btn.classList.add('active');
 
                 let statusPillClass = 'slot-status-pill available';
@@ -1979,15 +2002,31 @@ function fetchWorkerSlots(workerId, dateStr, baseUrl) {
                     <span style="display:flex;align-items:center;gap:6px;">
                         ${clock14} ${slot.label}
                     </span>
+                    <span class="slot-selection-indicator" aria-hidden="true"></span>
                     <span class="${statusPillClass}">${statusPillText}</span>
                 `;
 
                 if (slot.available) {
                     btn.onclick = () => selectSlot(slot, btn);
+                    btn.addEventListener('keydown', event => {
+                        const backwards = event.key === 'ArrowUp' || event.key === 'ArrowLeft';
+                        const forwards = event.key === 'ArrowDown' || event.key === 'ArrowRight';
+                        if (!backwards && !forwards) return;
+
+                        const enabledRadios = Array.from(container.querySelectorAll('.slot-btn:not(:disabled)'));
+                        const currentIndex = enabledRadios.indexOf(btn);
+                        if (currentIndex < 0 || !enabledRadios.length) return;
+                        event.preventDefault();
+                        const offset = backwards ? -1 : 1;
+                        const nextIndex = (currentIndex + offset + enabledRadios.length) % enabledRadios.length;
+                        enabledRadios[nextIndex].focus();
+                        enabledRadios[nextIndex].click();
+                    });
                 }
 
                 container.appendChild(btn);
             });
+            syncSlotRadioState(container);
         })
         .catch(err => {
             if (err.name === 'AbortError') return;
@@ -2014,6 +2053,7 @@ function selectSlot(slot, btnEl) {
         btnEl.classList.add('active');
         btnEl.setAttribute('aria-checked', 'true');
     }
+    syncSlotRadioState();
 
     const sumBox = document.getElementById('selectedSlotSummary');
     const sumText = document.getElementById('selectedSlotSummaryText');
@@ -2288,7 +2328,7 @@ function openWorkerProfileModal(workerId, categoryId) {
     window.FixItWorkerProfileModal?.open(wid, worker, {
         baseUrl: window.BOOKING_CONFIG?.baseUrl || '',
         categoryId: Number(categoryId || selectedServiceId || 0),
-        loadProfile: !worker,
+        loadProfile: true,
         onChoose: selectWorker,
     });
 }

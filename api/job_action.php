@@ -98,6 +98,12 @@ try {
         exit;
     }
 
+    if (($booking['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly') {
+        http_response_code(410);
+        echo json_encode(['success' => false, 'error' => 'Legacy hourly booking acceptance and decline are retired. Historical records remain available for review.']);
+        exit;
+    }
+
     $stateMachine = new BookingStateMachine($pdo, $workerId, ROLE_WORKER);
     $transitionInput = $_POST + (is_array($jsonInput) ? $jsonInput : []);
 

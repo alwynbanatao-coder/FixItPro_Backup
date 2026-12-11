@@ -1,0 +1,9 @@
+*   [33mde64002[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m merge: integrate phase6-uiux-performance UI/UX, motion, live map, and admin controls
+[31m|[m[32m\[m  
+[31m|[m * [33mb31219a[m[33m ([m[1;33mtag: [m[1;33mv0.6-phase6-complete[m[33m, [m[1;32mphase6-uiux-performance[m[33m)[m feat(uiux): complete whole-system motion, live tracking map, and mobile responsiveness pass
+[31m|[m * [33m13889f1[m[33m ([m[1;33mtag: [m[1;33mv0.6-verified-pre-motion[m[33m)[m chore(checkpoint): verified Phase 6 UI, admin controls, and cross-role flows
+[31m|[m * [33m0f71588[m[33m ([m[1;31morigin/phase6-uiux-performance[m[33m, [m[1;31morigin/phase5-geofencing-dss[m[33m, [m[1;32mphase5-geofencing-dss[m[33m, [m[1;32mcodex/service-hourly-pricing[m[33m, [m[1;32mcodex/pricing-eligibility-integration[m[33m, [m[1;32magents/system-booking-flow-analysis-fix[m[33m)[m checkpoint: complete Phase 5 geofencing and DSS optimization
+[31m|[m * [33m1b400cd[m[33m ([m[1;31morigin/phase4-workflow-onboarding[m[33m, [m[1;32mphase4-workflow-onboarding[m[33m)[m checkpoint: complete Phase 4 workflow and onboarding optimization
+[31m|[m * [33meaa6128[m[33m ([m[1;31morigin/phase2-booking-pricing[m[33m, [m[1;32mphase2-booking-pricing[m[33m)[m checkpoint: complete Phase 2 pricing and Phase 3 booking lifecycle
+[31m|[m[31m/[m  
+* [33m1393a7d[m[33m ([m[1;33mtag: [m[1;33mv0.6-pre-merge-backup[m[33m, [m[1;31morigin/main[m[33m)[m Phase 1: Security and Data Integrity completed

@@ -200,96 +200,174 @@
     return { kind: 'general', icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>' };
   }
 
+  let panelBackdrop = null;
+  let panelEl = null;
+
+  function closePanel(restoreFocus = false) {
+    if (panelEl) {
+      panelEl.classList.remove('is-open');
+      panelEl.hidden = true;
+    }
+    if (panelBackdrop) {
+      panelBackdrop.classList.remove('is-open');
+      panelBackdrop.hidden = true;
+    }
+    button.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button.focus();
+  }
+
+  function ensurePanel() {
+    if (panelEl && panelBackdrop) return { panel: panelEl, backdrop: panelBackdrop };
+    panelBackdrop = document.createElement('div');
+    panelBackdrop.className = 'fx-notif-backdrop';
+    panelBackdrop.hidden = true;
+    panelBackdrop.addEventListener('click', () => closePanel(true));
+
+    panelEl = document.createElement('section');
+    panelEl.className = 'fx-notif-panel';
+    panelEl.setAttribute('role', 'dialog');
+    panelEl.setAttribute('aria-label', 'Notifications');
+    panelEl.hidden = true;
+
+    document.body.appendChild(panelBackdrop);
+    document.body.appendChild(panelEl);
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && panelEl && !panelEl.hidden) {
+        e.preventDefault();
+        closePanel(true);
+      }
+    });
+    return { panel: panelEl, backdrop: panelBackdrop };
+  }
+
+  function renderPanel(panel, data) {
+    const unreadCount = Number(data.unread) || 0;
+    const list = data.notifications || [];
+    const items = list.map(n => {
+      const unread = Number(n.is_read) === 0;
+      const visual = getNotifVisual(n.title, n.type);
+      const timeAgo = formatTimeAgo(n.created_at);
+      return `<li class="notif-modal-item${unread ? ' is-unread' : ''}">
+        <div class="notif-item-icon-col">
+          <div class="notif-icon-box notif-icon-${visual.kind}">${visual.icon}</div>
+        </div>
+        <div class="notif-item-body">
+          <div class="notif-item-header">
+            <a class="notif-item-title" href="${escapeHtml(safeUrl(n.url))}">${escapeHtml(n.title)}</a>
+            ${unread ? '<span class="notif-unread-pill"><span class="notif-pulse-dot"></span>Unread</span>' : ''}
+          </div>
+          ${n.message ? `<p class="notif-item-message">${escapeHtml(n.message)}</p>` : ''}
+          <div class="notif-item-meta">
+            <span class="notif-time tabular-nums" title="${escapeHtml(n.created_at)}">${escapeHtml(timeAgo)}</span>
+            <a class="notif-item-action-link" href="${escapeHtml(safeUrl(n.url))}">Open →</a>
+          </div>
+        </div>
+      </li>`;
+    }).join('');
+
+    const feed = items
+      ? `<ul class="notif-modal-list" role="list">${items}</ul>`
+      : `<div class="notif-modal-empty">
+          <div class="notif-empty-icon">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="28" height="28"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </div>
+          <h4>You're all caught up</h4>
+          <p>New booking updates and messages will appear here.</p>
+        </div>`;
+
+    panel.innerHTML = `
+      <div class="fx-notif-sheet-handle" aria-hidden="true"></div>
+      <div class="fx-notif-header">
+        <div>
+          <h3 class="fx-notif-title">Notifications</h3>
+          <span class="notif-modal-count tabular-nums">${list.length} recent · ${unreadCount} unread</span>
+        </div>
+        <button type="button" class="icon-btn fx-notif-close" aria-label="Close notifications">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="fx-notif-toolbar">
+        <div class="notif-modal-filters" role="group" aria-label="Filter notifications">
+          <button type="button" class="is-active" data-notif-filter="all" aria-pressed="true">All</button>
+          <button type="button" data-notif-filter="unread" aria-pressed="false">Unread${unreadCount > 0 ? ` (${unreadCount})` : ''}</button>
+        </div>
+        ${unreadCount > 0 ? '<button type="button" class="btn btn-ghost btn-sm fx-notif-mark-all">Mark all read</button>' : ''}
+      </div>
+      <div class="fx-notif-body">
+        ${feed}
+        <p class="notif-modal-filter-empty" hidden>No unread notifications right now.</p>
+      </div>
+    `;
+
+    panel.querySelector('.fx-notif-close')?.addEventListener('click', () => closePanel(true));
+
+    panel.querySelectorAll('[data-notif-filter]').forEach(filterButton => {
+      filterButton.addEventListener('click', () => {
+        const unreadOnly = filterButton.dataset.notifFilter === 'unread';
+        let visible = 0;
+        panel.querySelectorAll('.notif-modal-item').forEach(item => {
+          item.hidden = unreadOnly && !item.classList.contains('is-unread');
+          if (!item.hidden) visible++;
+        });
+        panel.querySelectorAll('[data-notif-filter]').forEach(btn => {
+          const active = btn === filterButton;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', String(active));
+        });
+        const empty = panel.querySelector('.notif-modal-filter-empty');
+        if (empty) empty.hidden = !unreadOnly || visible > 0;
+      });
+    });
+
+    const markAllBtn = panel.querySelector('.fx-notif-mark-all');
+    if (markAllBtn && Number(data.latest_id) > 0) {
+      markAllBtn.addEventListener('click', async () => {
+        if (acknowledging) return;
+        acknowledging = true;
+        markAllBtn.disabled = true;
+        markAllBtn.textContent = 'Marking…';
+        try {
+          const body = new URLSearchParams({ action: 'read', through_id: String(data.latest_id), csrf_token: window.APP_CSRF_TOKEN || '' });
+          const ack = await request({ method: 'POST', body });
+          update(ack.data, ack.serial, false, true);
+          renderPanel(panel, ack.data);
+        } catch (_) {
+          window.FixItToast?.error('Notifications unavailable', 'Could not mark notifications as read.');
+          markAllBtn.disabled = false;
+          markAllBtn.textContent = 'Mark all read';
+        } finally {
+          acknowledging = false;
+        }
+      });
+    }
+  }
+
   button.addEventListener('click', async () => {
+    if (panelEl && !panelEl.hidden) {
+      closePanel(false);
+      return;
+    }
     if (opening) return;
     opening = true;
+    const { panel, backdrop } = ensurePanel();
+    panel.innerHTML = '<div class="fx-notif-sheet-handle" aria-hidden="true"></div><div class="fx-notif-loading">Loading notifications…</div>';
+    backdrop.hidden = false;
+    panel.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    requestAnimationFrame(() => {
+      backdrop.classList.add('is-open');
+      panel.classList.add('is-open');
+    });
     try {
       const { data, serial } = await request();
       update(data, serial);
-      const items = (data.notifications || []).map(n => {
-        const unread = Number(n.is_read) === 0;
-        const visual = getNotifVisual(n.title, n.type);
-        const timeAgo = formatTimeAgo(n.created_at);
-        return `<li class="notif-modal-item${unread ? ' is-unread' : ''}">
-          <div class="notif-item-icon-col">
-            <div class="notif-icon-box notif-icon-${visual.kind}">
-              ${visual.icon}
-            </div>
-          </div>
-          <div class="notif-item-body">
-            <div class="notif-item-header">
-              <a class="notif-item-title" href="${escapeHtml(safeUrl(n.url))}">${escapeHtml(n.title)}</a>
-              ${unread ? '<span class="notif-unread-pill"><span class="notif-pulse-dot"></span>Unread</span>' : ''}
-            </div>
-            ${n.message ? `<p class="notif-item-message">${escapeHtml(n.message)}</p>` : ''}
-            <div class="notif-item-meta">
-              <span class="notif-time" title="${escapeHtml(n.created_at)}">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="notif-meta-icon"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                ${escapeHtml(timeAgo)}
-              </span>
-              <a class="notif-item-action-link" href="${escapeHtml(safeUrl(n.url))}">Open <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="notif-action-icon"><polyline points="9 18 15 12 9 6"/></svg></a>
-            </div>
-          </div>
-        </li>`;
-      }).join('');
-      const feed = items
-        ? `<ul class="notif-modal-list" role="list">${items}</ul>`
-        : `<div class="notif-modal-empty">
-            <div class="notif-empty-icon">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon-xl"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-            </div>
-            <h4>You're all caught up</h4>
-            <p>New booking updates and messages will appear here.</p>
-          </div>`;
-      const html = `<div class="notif-modal-toolbar">
-          <span class="notif-modal-count">${(data.notifications || []).length} recent · ${Number(data.unread) || 0} unread</span>
-          <div class="notif-modal-filters" role="group" aria-label="Filter notifications">
-            <button type="button" class="is-active" data-notif-filter="all" aria-pressed="true">All</button>
-            <button type="button" data-notif-filter="unread" aria-pressed="false">Unread</button>
-          </div>
-        </div>${feed}<p class="notif-modal-filter-empty" hidden>No unread notifications in this feed.</p>`;
-      const result = await SwalDark.fire({
-        title: 'Notifications',
-        html,
-        showConfirmButton: Number(data.unread) > 0,
-        confirmButtonText: 'Mark all as read',
-        showCancelButton: true,
-        cancelButtonText: 'Close',
-        focusConfirm: false,
-        focusCancel: true,
-        width: 'min(30rem, calc(100vw - 2rem))',
-        customClass: { popup: 'notification-popup' },
-        didOpen: popup => {
-          popup.querySelectorAll('[data-notif-filter]').forEach(filterButton => {
-            filterButton.addEventListener('click', () => {
-              const unreadOnly = filterButton.dataset.notifFilter === 'unread';
-              let visible = 0;
-              popup.querySelectorAll('.notif-modal-item').forEach(item => {
-                item.hidden = unreadOnly && !item.classList.contains('is-unread');
-                if (!item.hidden) visible++;
-              });
-              popup.querySelectorAll('[data-notif-filter]').forEach(button => {
-                const active = button === filterButton;
-                button.classList.toggle('is-active', active);
-                button.setAttribute('aria-pressed', String(active));
-              });
-              const empty = popup.querySelector('.notif-modal-filter-empty');
-              if (empty) empty.hidden = !unreadOnly || visible > 0;
-            });
-          });
-        }
-      });
-      if (result.isConfirmed && Number(data.latest_id) > 0) {
-        acknowledging = true;
-        const body = new URLSearchParams({ action: 'read', through_id: String(data.latest_id), csrf_token: window.APP_CSRF_TOKEN || '' });
-        const ack = await request({ method: 'POST', body });
-        update(ack.data, ack.serial, false, true);
-      }
+      renderPanel(panel, data);
     } catch (_) {
+      closePanel(false);
       window.FixItToast?.error('Notifications unavailable', 'Read state was not confirmed. Please try again.');
     } finally {
       opening = false;
-      acknowledging = false;
     }
   });
 

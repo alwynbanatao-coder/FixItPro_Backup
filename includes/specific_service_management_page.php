@@ -107,7 +107,7 @@ $subtitle = match ($specificServiceMode) {
     'worker' => $cutoverActive
         ? 'Manage your services, apply for new ones, and set your starting prices.'
         : 'Prepare individual services for the upcoming service booking rollout. Existing category bookings continue separately.',
-    'references' => 'Manage validated reference price ranges and supporting research for the 25 approved services.',
+    'references' => 'Set and publish the approved minimum and maximum labor price range for each service.',
     default => 'Review worker service-level qualifications and linked credentials separately from government ID verification.',
 };
 if ($specificServiceMode === 'worker') {
@@ -126,7 +126,7 @@ include __DIR__.'/header.php';
 <?php include __DIR__.'/footer.php';return;endif;
 $policies=['practical_experience'=>'Verified relevant experience, portfolio, references or training. TESDA certification is optional.','technical_competency'=>'Relevant certification or equivalent documented technical competency where permitted. A self-declaration alone is insufficient.','professional_authorization'=>'Applicable professional authorization and technical competency. Restricted pending external legal validation.'];
 $policyLabel=static function(array $s)use($policies):string{$tradePol=WorkerSpecificServiceManagement::regulatedCompetencyPolicy($s);if($tradePol!==null&&($s['qualification_class']??'')==='technical_competency'){return 'Requires verified TESDA '.$tradePol['label'].'. Self-declarations and unrelated trades are not accepted.';}return $policies[$s['qualification_class']]??'';};
-$referenceLabel=static function(array $s):string{return $s['reference_status']==='pending_reference'?'Starting Price unavailable — administrator range pending':'PHP '.number_format((float)$s['reference_price_lower'],2).'–'.number_format((float)$s['reference_price_upper'],2).' / '.$s['reference_price_unit'].' — '.str_replace('_',' ',$s['reference_status']);};
+$referenceLabel=static function(array $s):string{return ($s['reference_status']==='pending_reference'||$s['reference_price_lower']===null||$s['reference_price_upper']===null)?'Price range not set':'₱'.number_format((float)$s['reference_price_lower'],2).'–₱'.number_format((float)$s['reference_price_upper'],2).' / '.$s['reference_price_unit'];};
 
 if($specificServiceMode==='worker'):
     include __DIR__.'/specific_service_worker_page.php';
@@ -270,18 +270,20 @@ $refCounts = ['validated' => 0, 'preliminary_unvalidated' => 0, 'pending_referen
 foreach ($refRows as $rr) { $refCounts[$rr['reference_status']] = ($refCounts[$rr['reference_status']] ?? 0) + 1; }
 ?>
 <div class="card" style="padding:1rem;margin-bottom:1rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;">
-  <span class="badge badge-success"><?= (int)$refCounts['validated'] ?> Validated</span>
+  <span class="badge badge-success"><?= (int)$refCounts['validated'] ?> Published</span>
   <span class="badge badge-warning"><?= (int)$refCounts['preliminary_unvalidated'] ?> Preliminary</span>
-  <span class="badge badge-neutral"><?= (int)$refCounts['pending_reference'] ?> Pending Reference</span>
+  <span class="badge badge-neutral"><?= (int)$refCounts['pending_reference'] ?> Not Set</span>
 </div>
 <?php $lastRefCat = null; foreach($refRows as $s): if($lastRefCat !== $s['category_name']): $lastRefCat = $s['category_name']; ?><h2 style="margin:1.25rem 0 .65rem;font-size:1.15rem;"><?= e($lastRefCat) ?></h2><?php endif;
 $rCls = $s['reference_status']==='validated'?'badge-success':($s['reference_status']==='preliminary_unvalidated'?'badge-warning':'badge-neutral');
+$rBadgeLabel = $s['reference_status']==='validated'?'Published':($s['reference_status']==='preliminary_unvalidated'?'Preliminary':'Not set');
 ?>
-<details class="card" style="padding:1rem;margin-bottom:.75rem"><summary style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;cursor:pointer;"><strong><?= e($s['name']) ?></strong><span style="display:inline-flex;align-items:center;gap:.5rem;"><span style="font-size:.85rem;color:var(--text-secondary);"><?= e($referenceLabel($s)) ?></span><span class="badge <?= $rCls ?>"><?= e(ucwords(str_replace('_',' ',$s['reference_status']))) ?></span></span></summary>
-<form method="post" style="display:grid;gap:.65rem;margin-top:.75rem;"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="service_id" value="<?= (int)$s['id'] ?>">
-<label>Reference status<select class="form-control" name="reference_status"><?php foreach(['pending_reference','preliminary_unvalidated','validated'] as $status): ?><option value="<?= $status ?>" <?= $status===$s['reference_status']?'selected':'' ?>><?= e(str_replace('_',' ',$status)) ?></option><?php endforeach ?></select></label>
-<?php foreach(['reference_price_lower'=>'Lower reference (PHP)','reference_price_upper'=>'Upper reference (PHP)','reference_price_unit'=>'Unit','reference_source'=>'Source information','reference_source_url'=>'Source URL (optional)','reference_researched_at'=>'Research date (YYYY-MM-DD)','reference_validation_notes'=>'Supporting validation evidence / notes'] as $key=>$label): ?><label><?= e($label) ?><input class="form-control" name="<?= $key ?>" value="<?= e($s[$key]??'') ?>"></label><?php endforeach ?>
-<label style="display:flex;align-items:center;gap:.5rem;"><input type="checkbox" name="validation_attested" value="1"> I have reviewed the supporting evidence for any validated reference.</label>
-<p style="margin:0;font-size:.85rem;color:var(--text-secondary);">This range limits worker Starting Prices; it does not cap final itemized quotations. Changing or removing it can make existing services ineligible until workers update their prices. Preliminary figures must not be presented as verified local rates.</p><div><button class="btn btn-primary" type="submit">Save reference research</button></div></form></details>
+<details class="card" style="padding:1rem;margin-bottom:.75rem"><summary style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;cursor:pointer;"><strong><?= e($s['name']) ?></strong><span style="display:inline-flex;align-items:center;gap:.5rem;font-variant-numeric:tabular-nums;"><span style="font-size:.85rem;color:var(--text-secondary);"><?= e($referenceLabel($s)) ?></span><span class="badge <?= $rCls ?>"><?= e($rBadgeLabel) ?></span></span></summary>
+<form method="post" style="display:grid;gap:.75rem;margin-top:.85rem;"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="service_id" value="<?= (int)$s['id'] ?>"><input type="hidden" name="reference_status" value="validated"><input type="hidden" name="reference_price_unit" value="<?= e($s['reference_price_unit']) ?>">
+<div class="form-grid-2">
+  <div class="form-group"><label for="refMin<?= (int)$s['id'] ?>">Minimum Price (₱)</label><input id="refMin<?= (int)$s['id'] ?>" class="form-control" type="number" step="0.01" min="0.01" name="reference_price_lower" value="<?= e($s['reference_price_lower']??'') ?>" required></div>
+  <div class="form-group"><label for="refMax<?= (int)$s['id'] ?>">Maximum Price (₱)</label><input id="refMax<?= (int)$s['id'] ?>" class="form-control" type="number" step="0.01" min="0.01" name="reference_price_upper" value="<?= e($s['reference_price_upper']??'') ?>" required></div>
+</div>
+<p style="margin:0;font-size:.85rem;color:var(--text-secondary);">Pricing unit: <strong><?= e($s['reference_price_unit']) ?></strong> · Workers must set their starting prices and labor quotes within this range.</p><div><button class="btn btn-primary" type="submit">Save Price Range</button></div></form></details>
 <?php endforeach;endif;
 include __DIR__.'/footer.php';

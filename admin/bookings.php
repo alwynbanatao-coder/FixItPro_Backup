@@ -5,9 +5,24 @@ require_once __DIR__ . '/../includes/booking_errors.php';
 require_once __DIR__ . '/../includes/booking_cancellation_view.php';
 require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
 require_once __DIR__ . '/../includes/classes/AppointmentValidator.php';
+require_once __DIR__ . '/../includes/classes/SpecificQuoteTravelService.php';
 requireLogin(ROLE_ADMIN);
 $pdo = getDB();
 $cancellationInstalled = BookingCancellation::installed($pdo);
+$completionSchemaInstalled = SpecificQuoteTravelService::completionSchemaReady($pdo);
+$completionSelect = $completionSchemaInstalled
+    ? ', completion_auth.completion_status AS completion_status,
+       completion_auth.customer_completion_dispute_reason AS completion_dispute_reason,
+       completion_auth.worker_completion_evidence AS completion_evidence'
+    : ', NULL AS completion_status, NULL AS completion_dispute_reason, NULL AS completion_evidence';
+$completionJoin = $completionSchemaInstalled
+    ? " LEFT JOIN booking_travel_authorizations completion_auth
+        ON completion_auth.id=(SELECT id FROM booking_travel_authorizations
+            WHERE booking_id=b.id ORDER BY id DESC LIMIT 1)"
+    : '';
+$reviewPriority = $completionSchemaInstalled
+    ? "CASE WHEN b.requires_admin_review=1 OR completion_auth.completion_status='disputed' THEN 0 ELSE 1 END, "
+    : 'CASE WHEN b.requires_admin_review=1 THEN 0 ELSE 1 END, ';
 $policyAcknowledgmentsInstalled = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES
     WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='booking_policy_acknowledgments'")->fetchColumn() === 1;
 
@@ -68,16 +83,45 @@ $stmt = $pdo->prepare("
            EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
            q.estimated_duration_minutes,
            cu.name AS customer, wu.name AS worker, b.hourly_rate_snapshot AS hourly_rate,
-           (SELECT c2.id FROM complaints c2 WHERE c2.booking_id = b.id ORDER BY FIELD(c2.status,'open','under_review','upheld','resolved','not_upheld','dismissed'), c2.id DESC LIMIT 1) AS linked_complaint_id{$paymentSelect}{$cancellationSelect}
+           (SELECT c2.id FROM complaints c2 WHERE c2.booking_id=b.id ORDER BY FIELD(c2.status,'open','under_review','upheld','resolved','not_upheld','dismissed'), c2.id DESC LIMIT 1) AS linked_complaint_id{$completionSelect}{$paymentSelect}{$cancellationSelect}
     FROM bookings b
     LEFT JOIN categories c ON b.category_id=c.id
     LEFT JOIN booking_quotations q ON q.id=b.accepted_quotation_id
     JOIN users cu ON b.customer_id=cu.id
     JOIN users wu ON b.worker_id=wu.id
-    LEFT JOIN worker_profiles wp ON wp.user_id=b.worker_id{$paymentJoin}WHERE $where ORDER BY b.created_at DESC LIMIT $limit OFFSET $offset
+    LEFT JOIN worker_profiles wp ON wp.user_id=b.worker_id{$completionJoin}{$paymentJoin}WHERE $where ORDER BY {$reviewPriority}b.created_at DESC LIMIT $limit OFFSET $offset
 ");
 $stmt->execute($params);
 $bookings = $stmt->fetchAll();
+
+$completionOutcomesByBooking = [];
+if ($completionSchemaInstalled && $bookings) {
+    $reviewBookingIds = [];
+    foreach ($bookings as $bookingRow) {
+        if (($bookingRow['completion_status'] ?? '') === 'disputed' || !empty($bookingRow['requires_admin_review'])) {
+            $reviewBookingIds[] = (int)$bookingRow['id'];
+        }
+    }
+    if ($reviewBookingIds) {
+        $marks = implode(',', array_fill(0, count($reviewBookingIds), '?'));
+        $quantityOutcomeFields = SpecificQuoteTravelService::partialQuantitySchemaReady($pdo)
+            ? 'rs.completion_actual_quantity,rs.completion_completed_scope,rs.completion_incomplete_scope,rs.completion_fixed_labor_adjustment'
+            : 'NULL AS completion_actual_quantity,NULL AS completion_completed_scope,NULL AS completion_incomplete_scope,NULL AS completion_fixed_labor_adjustment';
+        $outcomeStmt = $pdo->prepare("SELECT rs.booking_id,rs.service_name_snapshot,rs.progress_status,rs.progress_notes,
+                rs.quantity AS requested_quantity,rs.quantity_unit AS requested_unit,
+                qs.quantity AS approved_quantity,qs.quantity_unit AS approved_unit,{$quantityOutcomeFields}
+            FROM booking_requested_services rs
+            JOIN bookings outcome_booking ON outcome_booking.id=rs.booking_id
+            LEFT JOIN booking_quotation_services qs ON qs.booking_id=rs.booking_id
+                AND qs.quotation_id=outcome_booking.accepted_quotation_id AND qs.service_id=rs.service_id
+            WHERE rs.booking_id IN ($marks) AND rs.progress_status NOT IN ('cancelled','staged')
+            ORDER BY rs.booking_id,rs.service_id");
+        $outcomeStmt->execute($reviewBookingIds);
+        foreach ($outcomeStmt->fetchAll(PDO::FETCH_ASSOC) as $outcome) {
+            $completionOutcomesByBooking[(int)$outcome['booking_id']][] = $outcome;
+        }
+    }
+}
 
 $policyCustomerReceipts = [];
 $policyWorkerReceipts = [];
@@ -238,7 +282,9 @@ include __DIR__ . '/../includes/header.php';
         <td style="font-size:0.875rem"><?= date('M d, Y g:i A', strtotime($b['scheduled_at'])) ?></td>
         <td>
           <span data-status="<?= $b['status'] ?>"><?= ucwords(str_replace('_', ' ', $b['status'])) ?></span>
-          <?php if (!empty($b['requires_admin_review'])): ?><div><span class="badge badge-warning" title="Ambiguous or disputed job scope requires administrator review">Scope review required</span></div><?php endif; ?>
+          <?php if (!empty($b['requires_admin_review']) || ($b['completion_status'] ?? '') === 'disputed'): ?>
+            <div><span class="badge badge-warning" title="A disputed completion or booking scope requires administrator review"><?= ($b['completion_status'] ?? '') === 'disputed' ? 'Completion dispute' : 'Scope review required' ?></span></div>
+          <?php endif; ?>
 
         </td>
         <td class="admin-booking-terms" style="font-size:0.875rem"><div>
@@ -354,6 +400,60 @@ include __DIR__ . '/../includes/header.php';
                   No cancellation policy version is recorded for this booking.
                 <?php endif; ?>
               </dd>
+              <?php if (($b['completion_status'] ?? '') === 'disputed' || !empty($b['requires_admin_review'])): ?>
+              <dt>Completion review</dt>
+              <dd>
+                <?php if (($b['completion_status'] ?? '') === 'disputed'): ?>
+                  <p><strong>Customer dispute:</strong> <?= e((string)($b['completion_dispute_reason'] ?? 'No reason recorded.')) ?></p>
+                  <?php if (!empty($b['completion_evidence'])): ?>
+                  <figure style="margin:.5rem 0;display:grid;gap:.4rem;justify-items:start;">
+                    <img src="<?= e(BASE_URL) ?>/api/serve_document.php?type=proof&amp;id=<?= (int)$b['id'] ?>" alt="Worker completion proof photo for booking #<?= (int)$b['id'] ?>" loading="lazy" style="display:block;width:min(100%,28rem);max-height:20rem;object-fit:contain;object-position:left center;border:1px solid var(--border);border-radius:8px;background:var(--bg-secondary);">
+                    <figcaption><a href="<?= e(BASE_URL) ?>/api/serve_document.php?type=proof&amp;id=<?= (int)$b['id'] ?>" target="_blank" rel="noopener">Open proof photo</a></figcaption>
+                  </figure>
+                  <?php endif; ?>
+                  <?php $completionOutcomes = $completionOutcomesByBooking[(int)$b['id']] ?? []; ?>
+                  <?php if ($completionOutcomes): ?>
+                  <strong>Itemized outcomes</strong>
+                  <ul style="margin:.35rem 0;padding-left:1.25rem;">
+                    <?php foreach ($completionOutcomes as $outcome): ?>
+                    <li style="margin-bottom:.4rem;">
+                      <strong><?= e((string)$outcome['service_name_snapshot']) ?></strong> —
+                      <?= e(match ((string)$outcome['progress_status']) {
+                          'completed' => 'Completed',
+                          'not_completed' => 'Not completed',
+                          'in_progress' => 'In progress',
+                          default => ucwords(str_replace('_', ' ', (string)$outcome['progress_status'])),
+                      }) ?>
+                      <?php if (!empty($outcome['progress_notes'])): ?><div>Worker note: <?= e((string)$outcome['progress_notes']) ?></div><?php endif; ?>
+                      <?php if ($outcome['completion_actual_quantity'] !== null): ?>
+                      <div>Reported quantity: <?= e((string)$outcome['completion_actual_quantity']) ?> <?= e((string)($outcome['approved_unit'] ?? $outcome['requested_unit'])) ?> of <?= e((string)($outcome['approved_quantity'] ?? $outcome['requested_quantity'])) ?>.</div>
+                      <?php endif; ?>
+                      <?php if (!empty($outcome['completion_completed_scope'])): ?><div>Completed scope: <?= e((string)$outcome['completion_completed_scope']) ?></div><?php endif; ?>
+                      <?php if (!empty($outcome['completion_incomplete_scope'])): ?><div>Incomplete scope: <?= e((string)$outcome['completion_incomplete_scope']) ?></div><?php endif; ?>
+                      <?php if ($outcome['completion_fixed_labor_adjustment'] !== null): ?><div>Worker-proposed fixed labor settlement: ₱<?= number_format((float)$outcome['completion_fixed_labor_adjustment'], 2) ?></div><?php endif; ?>
+                    </li>
+                    <?php endforeach; ?>
+                  </ul>
+                  <?php else: ?>
+                  <p>No itemized service outcomes were recorded.</p>
+                  <?php endif; ?>
+                  <?php if (!empty($b['requires_admin_review'])): ?>
+                  <form method="POST" action="<?= e(BASE_URL) ?>/api/booking.php" style="display:grid;gap:.5rem;margin-top:.75rem;max-width:28rem;">
+                    <input type="hidden" name="action" value="resolve_completion_dispute">
+                    <input type="hidden" name="id" value="<?= (int)$b['id'] ?>">
+                    <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
+                    <input type="hidden" name="redirect_to" value="<?= e($bookingsReturnTo) ?>">
+                    <label>Administrator review rationale<textarea class="form-control" name="resolution_reason" minlength="10" maxlength="1000" required rows="3"></textarea></label>
+                    <button type="submit" class="btn btn-primary btn-sm">Record completion review</button>
+                  </form>
+                  <?php else: ?>
+                  <p>Administrator review was recorded; the customer dispute remains on record.</p>
+                  <?php endif; ?>
+                <?php else: ?>
+                  <p>This booking is flagged for administrator scope review; no disputed completion report is recorded.</p>
+                <?php endif; ?>
+              </dd>
+              <?php endif; ?>
               <?php if (!empty($bookingHistoryById[(int)$b['id']])): ?>
               <dt>Booking history</dt>
               <dd><ol style="margin:.25rem 0 0;padding-left:1.25rem">
@@ -372,7 +472,7 @@ include __DIR__ . '/../includes/header.php';
           </details>
           <?php
             $linkedComplaintId = (int)($b['payment_complaint_id'] ?? $b['linked_complaint_id'] ?? 0);
-            $isNonTerminal = in_array((string)$b['status'], ['pending', 'accepted', 'arrived', 'in_progress'], true);
+            $isNonTerminal = in_array((string)$b['status'], ['pending', 'quotation_pending', 'accepted', 'arrived', 'in_progress'], true);
             $hasActionRendered = false;
           ?>
           <div style="display:flex;flex-direction:column;align-items:flex-start;gap:.4rem;">

@@ -1,6 +1,13 @@
 <?php
 require_once __DIR__ . '/includes/book_helpers.php';
 
+if (!$confirmedBooking) {
+    redirect('/customer/discover.php');
+}
+if (($confirmedBooking['booking_model'] ?? '') === 'specific_quote') {
+    redirect('/quotation_requests.php?id=' . (int)$confirmedBooking['id']);
+}
+
 $pageTitle = 'Book a Service';
 $bookingDraft = $bookingDraft ?? [];
 $bookingErrorField = $bookingErrorField ?? '';
@@ -76,7 +83,7 @@ include __DIR__ . '/../includes/header.php';
           <div>Agreed hourly rate: ₱<?= number_format((float)$confirmedBooking['hourly_rate_snapshot'], 2) ?> / hr</div>
           <div>Estimated duration: <?= (int)$confirmedBooking['estimated_duration_hours'] ?> hours</div>
           <div>Minimum billing: <?= (float)$confirmedBooking['minimum_billable_hours_snapshot'] ?> hours (₱<?= number_format((float)$confirmedBooking['hourly_rate_snapshot'] * (float)$confirmedBooking['minimum_billable_hours_snapshot'], 2) ?>)</div>
-          <div style="font-weight:700;color:#10B981;font-size:1.05rem;margin-top:2px;">Total Est: ₱<?= number_format((float)$confirmedBooking['estimated_labor_cost'], 2) ?></div>
+          <div class="tabular-nums" style="font-weight:700;color:var(--color-success);font-size:1.05rem;margin-top:2px;">Total Est: ₱<?= number_format((float)$confirmedBooking['estimated_labor_cost'], 2) ?></div>
           <?php else: ?><div>Historical booking — original estimate unavailable.</div><?php endif; ?>
           <div style="font-size:0.75rem;color:var(--text-muted);">Cash upon completion</div>
         </div>
@@ -432,7 +439,7 @@ include __DIR__ . '/../includes/header.php';
                 <div>
                   <div style="font-size:0.75rem;color:var(--text-muted);text-transform:uppercase;font-weight:600;">Selected Appointment Time</div>
                   <strong id="step2AppointmentDisplay" style="font-size:1rem;color:var(--text-primary);">Loading appointment...</strong>
-                  <div id="step2AppointmentSubtext" style="font-size:0.75rem;color:#10B981;margin-top:2px;">Requested time · subject to worker acceptance</div>
+                  <div id="step2AppointmentSubtext" style="font-size:0.75rem;color:var(--color-success);margin-top:2px;">Requested time · subject to worker acceptance</div>
                 </div>
               </div>
               <button type="button" class="btn btn-ghost btn-sm" onclick="goToStep(1)">Change Time</button>
@@ -688,13 +695,13 @@ include __DIR__ . '/../includes/header.php';
           <!-- Mandatory Disclaimers -->
           <div style="display:flex;flex-direction:column;gap:0.75rem;">
             <!-- Important Notice -->
-            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--color-primary);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;">
+            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;">
               <strong style="color:var(--color-primary);display:block;margin-bottom:3px;">Important Notice:</strong>
               This is a labor estimate based on the booked rate and minimum charge; it excludes materials. Discuss any additional time and compensation directly with the worker.
             </div>
 
             <!-- Payment Method -->
-            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--color-success);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;display:flex;align-items:flex-start;gap:10px;">
+            <div style="padding:0.875rem 1rem;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:0.875rem;color:var(--text-secondary);line-height:1.5;display:flex;align-items:flex-start;gap:10px;">
               <div style="color:var(--color-success);flex-shrink:0;margin-top:2px;"><?= svgIcon('checkmark', 16) ?></div>
               <div>
                 <strong style="color:var(--color-success);display:block;margin-bottom:3px;">Payment Method: Cash upon completion.</strong>

@@ -31,6 +31,7 @@
       </div>
 
       <div class="worker-modal-body">
+        <p id="workerModalLoadStatus" class="worker-modal-load-status" role="status" aria-live="polite" hidden></p>
         <!-- Quick Stats Grid -->
         <div class="worker-modal-stats-grid">
           <div class="worker-modal-stat-box">
@@ -63,6 +64,16 @@
         <div class="worker-modal-section">
           <h4 class="worker-modal-section-title"><?= svgIcon('wrench', 14) ?> <?= $modalSpecificQuote ? 'Services Offered' : 'Services &amp; Listed Rates' ?></h4>
           <div id="workerModalServicesList" class="worker-modal-services-chips"></div>
+        </div>
+
+        <div class="worker-modal-section" id="workerModalAvailabilitySection">
+          <h4 class="worker-modal-section-title"><?= svgIcon('calendar', 14) ?> Availability</h4>
+          <p id="workerModalAvailabilityNote" class="worker-modal-bio-text">Loading availability details…</p>
+        </div>
+
+        <div class="worker-modal-section" id="workerModalPortfolioSection">
+          <h4 class="worker-modal-section-title"><?= svgIcon('image', 14) ?> Portfolio</h4>
+          <div id="workerModalPortfolioList" class="worker-modal-portfolio-list"></div>
         </div>
 
         <!-- Verified Trade Credentials -->

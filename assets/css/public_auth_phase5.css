@@ -160,7 +160,13 @@ body .otp-wrapper { min-height: 0; display: grid; align-items: stretch; justify-
   .landing-page .step-card .step-arrow { display:none; }
   .landing-page .hero-visual { margin-top:-.5rem; }
   .landing-page .hero-platform-illustration { width:min(100%, 21rem); }
-  .auth-entry, .auth-secondary, .otp-wrapper { width: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+  .auth-entry,
+  .auth-entry:has(#loginForm),
+  .auth-entry:has(#registerForm),
+  .auth-secondary,
+  .otp-wrapper { width: 100%; margin: 0; border: 0; border-radius: 0; box-shadow: none; }
+  .auth-entry .auth-form-inner { width: 100%; max-width: 26rem; margin-inline: auto; }
+  .auth-entry .btn-google { border-radius: var(--radius-md); white-space: nowrap; }
   body:has(.auth-entry, .auth-secondary, .otp-wrapper) :is(.auth-entry, .auth-secondary, .otp-wrapper) { margin-top: 64px; }
   .auth-entry .auth-panel-form, .auth-secondary-body, .otp-container { padding: 1.5rem 1rem 2.5rem; }
   .auth-entry .role-cards-grid { grid-template-columns: 1fr; gap: .65rem; }
@@ -175,4 +181,49 @@ body .otp-wrapper { min-height: 0; display: grid; align-items: stretch; justify-
   .otp-container .otp-boxes { gap: .35rem; }
   .otp-container .otp-box { height: 3.4rem; font-size: 1.3rem; }
   .otp-wrapper .otp-container { padding: 1.5rem 1rem 2.5rem; }
+}
+
+
+/* Mobile scroll reduction & reduced-motion parity */
+@media (max-width: 768px) {
+  .landing-page .hero { padding: 1.5rem 0 1.25rem !important; }
+  .landing-page .worker-card-empty { padding: 1.25rem; }
+  .auth-entry .auth-panel-brand .brand-logo,
+  .auth-secondary-brand .brand-logo,
+  .otp-brand .brand-logo { height: 2.75rem; margin-bottom: 0.85rem; }
+  .auth-entry .auth-panel-brand .brand-sub { margin-bottom: 0.85rem; }
+  .auth-entry .role-select-card { min-height: 4rem; padding: 0.7rem 0.85rem; }
+  .otp-wrapper .otp-container { padding: 1rem 0.85rem 1.5rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .auth-entry .role-select-card, .landing-page .category-card, .landing-page .worker-mini-card { transition: none !important; animation: none !important; }
+}
+
+@media (max-width: 900px) {
+  .auth-entry:has(#loginForm),
+  .auth-entry:has(#registerForm) {
+    grid-template-columns: 1fr !important;
+    width: min(600px, calc(100% - 2rem));
+  }
+}
+@media (max-width: 600px) {
+  .auth-entry:has(#loginForm),
+  .auth-entry:has(#registerForm) {
+    width: 100% !important;
+    margin: 0 !important;
+  }
+}
+
+
+/* Impeccable Safe Refinement: Hero & Auth Typography + Focus Polish */
+.landing-page .hero h1 {
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.auth-entry .auth-header h1 {
+  letter-spacing: -0.025em;
+}
+.auth-entry .btn-google:focus-visible {
+  outline: 2px solid var(--color-primary-text);
+  outline-offset: 2px;
 }

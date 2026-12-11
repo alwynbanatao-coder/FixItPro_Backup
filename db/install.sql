@@ -187,7 +187,7 @@ CREATE TABLE IF NOT EXISTS `worker_schedule` (
   `weekday` tinyint(3) unsigned NOT NULL COMMENT '0=Sunday through 6=Saturday',
   `is_working` tinyint(1) NOT NULL DEFAULT 1,
   `start_time` time NOT NULL DEFAULT '08:00:00',
-  `end_time` time NOT NULL DEFAULT '18:00:00',
+  `end_time` time NOT NULL DEFAULT '22:00:00',
   PRIMARY KEY (`worker_id`,`weekday`),
   CONSTRAINT `fk_worker_schedule_profile` FOREIGN KEY (`worker_id`) REFERENCES `worker_profiles` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

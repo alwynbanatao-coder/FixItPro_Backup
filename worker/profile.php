@@ -808,9 +808,11 @@ include __DIR__ . '/../includes/header.php';
       </div>
       </details>
 
-      <button type="submit" class="btn btn-primary profile-save" style="margin-top:1rem;display:inline-flex;align-items:center;gap:6px;">
-        <?= svgIcon('checkmark', 16) ?> Save Profile
-      </button>
+      <div class="form-actions-bar is-sticky-mobile">
+        <button type="submit" class="btn btn-primary profile-save" style="display:inline-flex;align-items:center;gap:6px;">
+          <?= svgIcon('checkmark', 16) ?> Save Profile
+        </button>
+      </div>
     </form>
     
     <!-- Portfolio Gallery -->
@@ -1465,6 +1467,7 @@ document.addEventListener('DOMContentLoaded', function() {
 <script src="<?= BASE_URL ?>/assets/vendor/leaflet/leaflet.js"></script>
 <script src="<?= BASE_URL ?>/assets/js/service_area.js"></script>
 <script src="<?= BASE_URL ?>/assets/js/map_controller.js?v=<?= filemtime(__DIR__ . '/../assets/js/map_controller.js') ?>"></script>
+<script src="<?= BASE_URL ?>/assets/js/pin_autofill.js?v=<?= filemtime(__DIR__ . '/../assets/js/pin_autofill.js') ?>"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const defaultLat = <?= !empty($wp['service_lat']) ? (float)$wp['service_lat'] : 10.6765 ?>;
@@ -1498,9 +1501,20 @@ document.addEventListener('DOMContentLoaded', function() {
     const boundary = <?= json_encode(getBacolodBoundaryPolygon()) ?>;
     L.polygon(boundary, {color:'#6366F1',weight:2,fillOpacity:0.04}).addTo(map).bindTooltip('Bacolod City administrative boundary · © OpenStreetMap contributors');
     let marker = null;
+    const workerPinAutofill = window.FixItPinAutofill?.create({
+        barangaySelect: brgySelect,
+        onFilled: ({ barangay, street }) => {
+            const place = [street, barangay, 'Bacolod City'].filter(Boolean).join(', ');
+            if (place && latInput.value && lngInput.value) {
+                statusText.textContent = `Pinned at: ${place} (${Number(latInput.value).toFixed(4)}, ${Number(lngInput.value).toFixed(4)})`;
+                statusText.className = 'pin-status-pill is-confirmed';
+            }
+        }
+    }) || null;
 
-    function updatePin(lat, lng) {
+    function updatePin(lat, lng, shouldAutofill = false) {
         if (!window.FixItServiceArea.contains(lat, lng, boundary)) {
+            workerPinAutofill?.cancel();
             statusText.textContent = 'Choose a base service location inside Bacolod City.';
             statusText.className = 'pin-status-pill is-warning';
             if (marker && latInput.value && lngInput.value) marker.setLatLng([Number(latInput.value), Number(lngInput.value)]);
@@ -1514,22 +1528,24 @@ document.addEventListener('DOMContentLoaded', function() {
         statusText.className = 'pin-status-pill is-confirmed';
 
         if (!marker) {
-            marker = L.marker([lat, lng], { draggable: true }).addTo(map);
+            const pinIcon = window.FixItMap?.pinIcon?.('#EA580C');
+            marker = L.marker([lat, lng], pinIcon ? { draggable: true, icon: pinIcon } : { draggable: true }).addTo(map);
             marker.on('dragend', function(e) {
                 const pos = e.target.getLatLng();
-                updatePin(pos.lat, pos.lng);
+                updatePin(pos.lat, pos.lng, true);
             });
         } else {
             marker.setLatLng([lat, lng]);
         }
+        if (shouldAutofill) workerPinAutofill?.lookup(lat, lng);
     }
 
     if (hasExistingPin) {
-        updatePin(defaultLat, defaultLng);
+        updatePin(defaultLat, defaultLng, false);
     }
 
     map.on('click', function(e) {
-        updatePin(e.latlng.lat, e.latlng.lng);
+        updatePin(e.latlng.lat, e.latlng.lng, true);
     });
 
     brgySelect.addEventListener('change', function() {
@@ -1538,10 +1554,11 @@ document.addEventListener('DOMContentLoaded', function() {
         const bLat = parseFloat(opt.dataset.lat);
         const bLng = parseFloat(opt.dataset.lng);
         map.setView([bLat, bLng], 14);
-        updatePin(bLat, bLng);
+        updatePin(bLat, bLng, false);
     });
 
     btnClear.addEventListener('click', function() {
+        workerPinAutofill?.cancel();
         if (marker) {
             map.removeLayer(marker);
             marker = null;
@@ -1572,7 +1589,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 const lat = pos.coords.latitude;
                 const lng = pos.coords.longitude;
                 map.setView([lat, lng], 15);
-                updatePin(lat, lng);
+                updatePin(lat, lng, true);
             },
             function(err) {
                 btnUseLoc.disabled = false;

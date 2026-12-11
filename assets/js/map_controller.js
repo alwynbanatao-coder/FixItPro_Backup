@@ -173,5 +173,31 @@ window.FixItMap = (function () {
     markerFrames.set(marker, requestAnimationFrame(tick));
   }
 
-  return { spiderfyItems, attachTileLayer, bindCardMarkerSync, workerPortrait, workerPhotoIcon, animateMarkerTo };
+  function pinIcon(color = '#EA580C') {
+    if (typeof L === 'undefined') return null;
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('width', '28');
+    svg.setAttribute('height', '36');
+    svg.setAttribute('viewBox', '0 0 28 36');
+    const path = document.createElementNS(svgNS, 'path');
+    path.setAttribute('d', 'M14 1C7.4 1 2 6.4 2 13c0 8.9 12 21 12 21s12-12.1 12-21C26 6.4 20.6 1 14 1z');
+    path.setAttribute('fill', color || '#EA580C');
+    path.setAttribute('stroke', '#ffffff');
+    path.setAttribute('stroke-width', '2');
+    const circle = document.createElementNS(svgNS, 'circle');
+    circle.setAttribute('cx', '14');
+    circle.setAttribute('cy', '13');
+    circle.setAttribute('r', '4.5');
+    circle.setAttribute('fill', '#ffffff');
+    svg.append(path, circle);
+    const xml = new XMLSerializer().serializeToString(svg);
+    return L.icon({
+      iconUrl: 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(xml),
+      iconSize: [28, 36],
+      iconAnchor: [14, 35],
+      popupAnchor: [0, -30],
+    });
+  }
+  return { spiderfyItems, attachTileLayer, bindCardMarkerSync, workerPortrait, workerPhotoIcon, pinIcon, animateMarkerTo };
 })();

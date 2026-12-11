@@ -80,7 +80,8 @@ try{
     login2b($admin,'admin');
     $ref=['reference_status'=>'preliminary_unvalidated','reference_price_lower'=>'100.25','reference_price_upper'=>'200.75','reference_price_unit'=>(string)$original['reference_price_unit'],'reference_source'=>'Synthetic research test only','reference_researched_at'=>date('Y-m-d')];
     reject2b(fn()=>$m->reference($admin,$sid,array_replace($ref,['reference_price_upper'=>'50'])),'Invalid advisory range rejected');
-    reject2b(fn()=>$m->reference($admin,$sid,array_replace($ref,['reference_status'=>'validated'])),'Validation requires supporting evidence and attestation');
+    $m->reference($admin,$sid,['reference_price_lower'=>'100.25','reference_price_upper'=>'200.75']);
+    check2b($p->query("SELECT reference_status FROM service_catalog WHERE id=$sid")->fetchColumn()==='validated','Admin can directly publish validated min/max price range');
     $m->reference($admin,$sid,$ref);check2b($p->query('SELECT reference_price_lower FROM service_catalog WHERE id='.$sid)->fetchColumn()==='100.25','Reference research saved with fixed precision');
     $m->reference($admin,$sid,['reference_status'=>'pending_reference']);check2b($p->query('SELECT reference_price_lower FROM service_catalog WHERE id='.$sid)->fetchColumn()===null,'Unknown reference remains NULL');
     login2b($uid,'worker');reject2b(fn()=>$m->reference($uid,$sid,$ref),'Worker cannot change administrator reference fields');

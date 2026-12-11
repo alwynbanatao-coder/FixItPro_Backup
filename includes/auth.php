@@ -273,6 +273,59 @@ function e(string $str): string {
     return htmlspecialchars($str, ENT_QUOTES, 'UTF-8');
 }
 
+function formatServiceQuantityLabel(mixed $quantity, ?string $unit = null): string {
+    $quantityText = trim((string)$quantity);
+    if ($quantityText !== '' && is_numeric($quantityText)) {
+        if (strpbrk($quantityText, 'eE') !== false) {
+            $quantityText = number_format((float)$quantityText, 12, '.', '');
+        }
+
+        $negative = str_starts_with($quantityText, '-');
+        $unsigned = ltrim($quantityText, '+-');
+        [$whole, $fraction] = array_pad(explode('.', $unsigned, 2), 2, '');
+        $whole = ltrim($whole, '0');
+        $whole = $whole === '' ? '0' : $whole;
+        $fraction = rtrim($fraction, '0');
+        $quantityText = $whole . ($fraction !== '' ? '.' . $fraction : '');
+        if ($negative && $quantityText !== '0') {
+            $quantityText = '-' . $quantityText;
+        }
+    }
+
+    $unitText = trim((string)$unit);
+    if ($quantityText === '') {
+        return $unitText;
+    }
+    if ($unitText === '') {
+        return $quantityText;
+    }
+
+    $unitPlurals = [
+        'job' => 'jobs',
+        'room' => 'rooms',
+        'unit' => 'units',
+        'hour' => 'hours',
+        'meter' => 'meters',
+        'piece' => 'pieces',
+        'visit' => 'visits',
+        'point' => 'points',
+        'fixture' => 'fixtures',
+        'item' => 'items',
+    ];
+    $unitKey = strtolower($unitText);
+    if (in_array($unitKey, $unitPlurals, true)) {
+        return $quantityText . ' ' . $unitText;
+    }
+    if (isset($unitPlurals[$unitKey]) && $quantityText !== '1') {
+        $plural = $unitPlurals[$unitKey];
+        $unitText = $unitText === strtoupper($unitText)
+            ? strtoupper($plural)
+            : ($unitText === strtolower($unitText) ? $plural : ucfirst($plural));
+    }
+
+    return $quantityText . ' ' . $unitText;
+}
+
 function jsonResponse(array $data, int $code = 200): void {
     http_response_code($code);
     header('Content-Type: application/json');

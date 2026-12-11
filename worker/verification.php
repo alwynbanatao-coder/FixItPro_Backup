@@ -263,33 +263,11 @@ include __DIR__ . '/../includes/header.php';
     </form>
     <?php endif; ?>
   </div>
-  <details class="card worker-credential-disclosure" id="trade-credentials" <?= ($error || (($_GET['return'] ?? '') === 'services') || isset($_GET['category']))?'open':'' ?>><summary>Upload a credential <span>For individual service eligibility</span></summary>
-    <p>Choose the relevant document type and upload it. An administrator reads the document, records its scope and validity, and verifies it before it can qualify a service.</p>
-    <p><a href="profile.php?specific_services=1">Manage specific services and reuse your documents</a></p>
-    <form method="POST" enctype="multipart/form-data" data-loading action="<?= e(BASE_URL) ?>/worker/verification.php<?= (($_GET['return'] ?? '') === 'services') ? '?return=services' : '' ?>">
-      <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="upload_type" value="certification">
-      <div class="form-group"><label for="category_id">Related Service *</label><select id="category_id" name="category_id" class="form-control" required><option value="">Choose a service</option><?php foreach ($categories as $category): ?><option value="<?= $category['id'] ?>" <?= (int)($_GET['category']??0)===(int)$category['id']?'selected':'' ?>><?= e($category['name']) ?></option><?php endforeach; ?></select></div>
-      <?php if (workerEligibilitySchemaReady($pdo)): ?>
-      <div class="form-group"><label for="credential_type">Credential Type *</label><select id="credential_type" name="credential_type" class="form-control" required><option value="">Choose a credential</option><option value="prc_license">PRC License</option><option value="tesda_nc2">TESDA NC II</option><option value="tesda_nc3">TESDA NC III</option><option value="denr_emb_clearance">DENR EMB Clearance</option><option value="contractor_license">Contractor License</option><option value="other_unclassified">Other Credential</option></select></div>
-      <p id="credential-type-help" class="form-text">Choose the category above to see relevant document types.</p>
-      <?php endif; ?>
-      <div class="form-group"><label for="certificate">Certificate File *</label><input id="certificate" type="file" name="certificate" class="form-control" accept="image/jpeg,image/png,application/pdf" required></div>
-      <button class="btn btn-primary" type="submit">Submit Certification</button>
-    </form>
-  </details>
-  <script>
-  (() => {
-    const category=document.getElementById('category_id'),type=document.getElementById('credential_type');
-    if(!category || !type)return;
-    const update=()=>{
-      const id=Number(category.value);
-      const allowed=[1,2].includes(id)?['prc_license','tesda_nc2','tesda_nc3']:id===6?['tesda_nc2','tesda_nc3','denr_emb_clearance']:['tesda_nc2','tesda_nc3','other_unclassified'];
-      Array.from(type.options).forEach(option=>{if(option.value)option.hidden=!allowed.includes(option.value);});
-      if(type.value&&!allowed.includes(type.value))type.value='';
-    };
-    category.addEventListener('change',update);update();
-  })();
-  </script>
+  <div class="card" id="trade-credentials" style="align-self:start;">
+    <h2 class="worker-section-title">Trade &amp; Service Credentials</h2>
+    <p style="color:var(--text-secondary);font-size:.9rem;line-height:1.5;margin:.35rem 0 .85rem;">Trade credentials (TESDA NC II/III, PRC License, DENR EMB Clearance, and work certificates) are now uploaded directly per category inside <strong>Services &amp; Pricing</strong> so you can attach them right while applying for services.</p>
+    <a class="btn btn-primary" href="<?= e(BASE_URL) ?>/worker/profile.php?specific_services=1#category-credentials">Go to Services &amp; Pricing →</a>
+  </div>
 </div>
 
 <div class="verification-grid" style="margin-top:1.5rem">

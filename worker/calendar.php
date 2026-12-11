@@ -92,7 +92,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         }
 
         $newStart = (string)($startTimes[$day] ?? '08:00');
-        $newEnd = (string)($endTimes[$day] ?? '18:00');
+        $newEnd = (string)($endTimes[$day] ?? '22:00');
         if ($fbStart < $newStart || $fbTs + (int)(BookingPricing::reservationHours($fb) * 3600) > strtotime(date('Y-m-d', $fbTs) . ' ' . $newEnd . ':00')) {
           throw new DomainException("Cannot update weekly hours: Your active appointment on " . date('M d, Y', $fbTs) . " (" . date('g:i A', $fbTs) . ") falls outside your proposed working hours ({$newStart} - {$newEnd}). Please resolve or reschedule this appointment first.");
         }
@@ -102,7 +102,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
       for ($day = 0; $day <= 6; $day++) {
         $isWorking = in_array($day, $workingDays, true);
         $start = $isWorking ? $startTimes[$day] : '08:00';
-        $end = $isWorking ? $endTimes[$day] : '18:00';
+        $end = $isWorking ? $endTimes[$day] : '22:00';
         $saveDay->execute([$lockedProfileId, $day, $isWorking ? 1 : 0, $start . ':00', $end . ':00']);
       }
       $pdo->commit();
@@ -305,13 +305,13 @@ include __DIR__ . '/../includes/header.php';
 
     <div class="card working-hours-card">
       <h2 class="worker-section-title" style="margin-bottom:.4rem;display:flex;align-items:center;gap:6px;"><?= svgIcon('calendar', 18) ?> Working Days &amp; Hours</h2>
-      <p style="font-size:.875rem;color:var(--text-muted);margin-bottom:.85rem">Available appointment starts follow the system’s listed time slots within these hours.</p>
+      <p style="font-size:.875rem;color:var(--text-muted);margin-bottom:.85rem">Available appointment starts follow the system’s listed time slots within your saved working hours (default 8:00 AM – 10:00 PM).</p>
       <form method="POST">
         <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
         <input type="hidden" name="action" value="save_worker_schedule">
         <div class="schedule-list">
           <?php foreach ($dayNames as $day => $dayName):
-            $row = $scheduleRows[$day] ?? ['is_working' => 1, 'start_time' => '08:00:00', 'end_time' => '18:00:00'];
+            $row = $scheduleRows[$day] ?? ['is_working' => 1, 'start_time' => '08:00:00', 'end_time' => '22:00:00'];
             $isWorking = !empty($row['is_working']);
           ?>
           <div class="schedule-day-row <?= $isWorking ? '' : 'is-off' ?>" id="schedule-row-<?= $day ?>">

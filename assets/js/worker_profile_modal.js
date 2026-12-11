@@ -28,6 +28,7 @@ function openWorkerProfileModal(workerId, worker = null, options = {}) {
     const requestId = ++requestSequence;
     activeOptions = options;
     let baseWorker = worker && Number(worker.id) === wid ? worker : null;
+    let profileLoaded = !!baseWorker && !options.loadProfile;
     let reviewDetails = null;
     let reviewFailed = false;
     let profileFailed = false;
@@ -42,7 +43,7 @@ function openWorkerProfileModal(workerId, worker = null, options = {}) {
             review_breakdown: reviewDetails?.review_breakdown ?? null,
             review_load_failed: reviewFailed,
             profile_load_failed: profileFailed,
-            profile_placeholder: !baseWorker,
+            profile_placeholder: !profileLoaded && !profileFailed,
         };
         populateWorkerProfileModal(activeModalWorker, options.categoryId);
         const chooseBtn = document.getElementById('btnWorkerModalSelect');
@@ -68,6 +69,7 @@ function openWorkerProfileModal(workerId, worker = null, options = {}) {
             .then(found => {
                 if (requestId !== requestSequence || modal.hidden) return;
                 baseWorker = { ...(baseWorker || {}), ...found };
+                profileLoaded = true;
                 render();
             })
             .catch(() => {
@@ -113,6 +115,13 @@ function closeWorkerProfileModal() {
 function populateWorkerProfileModal(worker, categoryId) {
     const baseUrl = activeOptions.baseUrl || '';
     const isLoading = !!worker.profile_placeholder;
+    const loadStatus = document.getElementById('workerModalLoadStatus');
+    if (loadStatus) {
+        loadStatus.hidden = !isLoading && !worker.profile_load_failed;
+        loadStatus.textContent = isLoading
+            ? 'Loading worker profile…'
+            : (worker.profile_load_failed ? 'Full profile details could not be loaded. Some information may be incomplete.' : '');
+    }
 
     // Avatar
     const avatarEl = document.getElementById('workerModalAvatar');
@@ -211,6 +220,44 @@ function populateWorkerProfileModal(worker, categoryId) {
         }
     }
 
+    const availabilityNote = document.getElementById('workerModalAvailabilityNote');
+    if (availabilityNote) {
+        availabilityNote.textContent = isLoading
+            ? 'Loading availability details…'
+            : ((worker.availability_note && worker.availability_note.trim()) ? worker.availability_note.trim() : 'No availability note provided.');
+    }
+
+    const portfolioList = document.getElementById('workerModalPortfolioList');
+    if (portfolioList) {
+        portfolioList.replaceChildren();
+        const portfolio = Array.isArray(worker.portfolio) ? worker.portfolio : null;
+        if (portfolio?.length) {
+            portfolio.forEach((item, index) => {
+                if (typeof item !== 'string' || !/^api\/serve_document\.php\?type=portfolio&id=[1-9]\d*$/.test(item)) return;
+                const imageUrl = `${baseUrl}/${item}`;
+                const link = document.createElement('a');
+                link.className = 'worker-modal-portfolio-item';
+                link.href = imageUrl;
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.setAttribute('aria-label', `Open portfolio image ${index + 1} in a new tab`);
+                const image = document.createElement('img');
+                image.src = imageUrl;
+                image.alt = `Portfolio image ${index + 1}`;
+                image.loading = 'lazy';
+                image.decoding = 'async';
+                link.appendChild(image);
+                portfolioList.appendChild(link);
+            });
+        }
+        if (!portfolioList.childElementCount) {
+            const empty = document.createElement('p');
+            empty.className = 'worker-modal-empty';
+            empty.textContent = isLoading ? 'Loading approved portfolio images…' : 'No approved portfolio images available.';
+            portfolioList.appendChild(empty);
+        }
+    }
+
     // Certifications
     const certsSection = document.getElementById('workerModalCertsSection');
     const certsList = document.getElementById('workerModalCertsList');
@@ -275,7 +322,13 @@ function populateWorkerProfileModal(worker, categoryId) {
     // Full Profile Permalink
     const fullProfileLink = document.getElementById('workerModalFullProfileLink');
     if (fullProfileLink) {
-        fullProfileLink.href = `${baseUrl}/customer/worker_profile.php?id=${worker.id}${catIdNum ? '&category=' + catIdNum : ''}`;
+        const profileParams = new URLSearchParams({ id: String(worker.id) });
+        const serviceIds = Array.isArray(activeOptions.serviceIds)
+            ? activeOptions.serviceIds.map(Number).filter(id => Number.isSafeInteger(id) && id > 0)
+            : [];
+        if (serviceIds.length) profileParams.set('services', serviceIds.join(','));
+        else if (catIdNum) profileParams.set('category', String(catIdNum));
+        fullProfileLink.href = `${baseUrl}/customer/worker_profile.php?${profileParams.toString()}`;
     }
 
     // Choose Worker button

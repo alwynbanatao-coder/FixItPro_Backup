@@ -210,3 +210,24 @@ body.has-sidebar .page-header h1 { font-family: 'Wix Madefor Display', sans-seri
     overscroll-behavior-inline: contain;
   }
 }
+
+
+/* Mobile scroll reduction & reduced-motion parity */
+@media (max-width: 768px) {
+  .admin-empty { padding: 1.25rem 0.85rem; }
+  .admin-filter-bar, .admin-toolbar { gap: 0.5rem; margin-bottom: 0.75rem; }
+  .admin-queue-card, .admin-case-card { padding: 0.8rem; margin-bottom: 0.65rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .admin-section-nav a, .admin-queue-card, .admin-case-card { transition: none !important; animation: none !important; }
+}
+
+
+/* Impeccable Safe Refinement: Admin Review Queue Pill & Table Breathing Room */
+.admin-section-link {
+  min-height: 44px;
+  transition: background-color 150ms ease, color 150ms ease;
+}
+.admin-table-scroll table tbody td {
+  padding-block: 0.72rem;
+}

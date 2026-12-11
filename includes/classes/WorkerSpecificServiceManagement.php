@@ -278,14 +278,32 @@ class WorkerSpecificServiceManagement {
     }
     public function reference(int $admin,int $sid,array $in): void {
         $this->transaction(function()use($admin,$sid,$in){$this->actor($admin,'admin');
-            $status=$in['reference_status']??'';if(!in_array($status,['pending_reference','preliminary_unvalidated','validated'],true))throw new DomainException('Invalid reference status.');
-            $lo=$hi=$source=$url=$date=$notes=null;$submittedUnit=null;
-            if($status!=='pending_reference'){$lo=self::price($in['reference_price_lower']??null);$hi=self::price($in['reference_price_upper']??null);if((float)$hi<(float)$lo)throw new DomainException('Upper reference must not be below lower reference.');$submittedUnit=self::text($in['reference_price_unit']??null,80);$source=self::text($in['reference_source']??null);$notes=trim((string)($in['reference_validation_notes']??''));$url=trim((string)($in['reference_source_url']??''))?:null;if($url&&(!filter_var($url,FILTER_VALIDATE_URL)||!in_array(parse_url($url,PHP_URL_SCHEME),['http','https'],true)))throw new DomainException('Use a valid source URL.');$date=$in['reference_researched_at']??'';$d=DateTimeImmutable::createFromFormat('!Y-m-d',$date);if(!$d||$d->format('Y-m-d')!==$date||$date>date('Y-m-d'))throw new DomainException('Provide a valid research date.');if($status==='validated'&&($notes===''||empty($in['validation_attested'])))throw new DomainException('Supporting validation evidence and explicit attestation are required.');}
+            $status=$in['reference_status']??'validated';if(!in_array($status,['pending_reference','preliminary_unvalidated','validated'],true))throw new DomainException('Invalid reference status.');
             $q=$this->pdo->prepare('SELECT * FROM service_catalog WHERE id=? AND is_active=1 AND available_for_new_bookings=1 FOR UPDATE');$q->execute([$sid]);$before=$q->fetch();if(!$before)throw new DomainException('Current service not found.');
             $unit=(string)$before['reference_price_unit'];
-            if($unit===''||($submittedUnit!==null&&$submittedUnit!==$unit))throw new DomainException('The catalog pricing unit is fixed and cannot be changed through reference-price management.');
+            if($unit==='')throw new DomainException('The catalog pricing unit is fixed and cannot be changed through reference-price management.');
+            $lo=$hi=$source=$url=$date=$notes=null;
+            if($status!=='pending_reference'){
+                $lo=self::price($in['reference_price_lower']??null);
+                $hi=self::price($in['reference_price_upper']??null);
+                if((float)$hi<(float)$lo)throw new DomainException('Maximum price must not be below minimum price.');
+                $submittedUnit=array_key_exists('reference_price_unit',$in)&&trim((string)$in['reference_price_unit'])!==''?self::text($in['reference_price_unit'],80):null;
+                if($submittedUnit!==null&&$submittedUnit!==$unit)throw new DomainException('The catalog pricing unit is fixed and cannot be changed through reference-price management.');
+                $rawSource=trim((string)($in['reference_source']??''));
+                $source=$rawSource!==''?self::text($rawSource):(trim((string)($before['reference_source']??''))?:'Administrator-configured rate');
+                $rawNotes=trim((string)($in['reference_validation_notes']??''));
+                $existingNotes=trim((string)($before['reference_validation_notes']??''));
+                $notes=$rawNotes!==''?$rawNotes:($existingNotes!==''?$existingNotes:($status==='validated'?'Published by administrator.':null));
+                $rawUrl=trim((string)($in['reference_source_url']??''));
+                $url=$rawUrl!==''?$rawUrl:($before['reference_source_url']??null);
+                if($url&&(!filter_var($url,FILTER_VALIDATE_URL)||!in_array(parse_url($url,PHP_URL_SCHEME),['http','https'],true)))throw new DomainException('Use a valid source URL.');
+                $rawDate=trim((string)($in['reference_researched_at']??''));
+                $date=$rawDate!==''?$rawDate:date('Y-m-d');
+                $d=DateTimeImmutable::createFromFormat('!Y-m-d',$date);
+                if(!$d||$d->format('Y-m-d')!==$date||$date>date('Y-m-d'))throw new DomainException('Provide a valid research date.');
+            }
             $this->pdo->prepare('UPDATE service_catalog SET reference_price_lower=?,reference_price_upper=?,reference_price_unit=?,reference_status=?,reference_source=?,reference_source_url=?,reference_researched_at=?,reference_validation_notes=?,reference_validated_at=? WHERE id=?')->execute([$lo,$hi,$unit,$status,$source,$url,$date,$notes,$status==='validated'?date('Y-m-d H:i:s'):null,$sid]);
-            recordAdminAudit($this->pdo,$admin,'service_reference.updated','service_catalog',$sid,'Reference research updated',$before,['status'=>$status,'lower'=>$lo,'upper'=>$hi,'unit'=>$unit,'source'=>$source]);
+            recordAdminAudit($this->pdo,$admin,'service_reference.updated','service_catalog',$sid,'Reference price range updated',$before,['status'=>$status,'lower'=>$lo,'upper'=>$hi,'unit'=>$unit,'source'=>$source]);
         });
     }
 }

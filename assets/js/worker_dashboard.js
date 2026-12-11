@@ -45,6 +45,37 @@ function appendWorkerPolicyAgreement(form, agreement) {
   }
 }
 
+(function initializeCompletionProofPreview() {
+  const emptyPreviewSource = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"/%3E';
+  document.querySelectorAll('.specific-completion-proof-input').forEach(input => {
+    if (input.dataset.previewReady === 'true') return;
+    input.dataset.previewReady = 'true';
+    const form = input.closest('form');
+    const preview = form?.querySelector('.specific-completion-proof-preview');
+    const image = preview?.querySelector('.specific-completion-proof-image');
+    const fileName = preview?.querySelector('.specific-completion-proof-name');
+    if (!preview || !image || !fileName) return;
+    let previewUrl = '';
+
+    input.addEventListener('change', () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = '';
+      const file = input.files?.[0];
+      if (!file || !file.type.startsWith('image/')) {
+        preview.hidden = true;
+        image.src = emptyPreviewSource;
+        fileName.textContent = '';
+        return;
+      }
+
+      previewUrl = URL.createObjectURL(file);
+      image.src = previewUrl;
+      fileName.textContent = file.name;
+      preview.hidden = false;
+    });
+  });
+})();
+
 /** FixItPro dispatch: one server deadline, read-only polling, explicit worker actions. */
 (function () {
   'use strict';

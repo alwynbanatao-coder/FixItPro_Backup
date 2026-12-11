@@ -109,6 +109,20 @@ final class BookingStateMachine {
         }
         assertLegacyBookingModel($booking);
 
+        $retiredLegacyActions = [
+            'accept', 'decline', 'reject', 'reschedule', 'accept_reschedule',
+            'reject_reschedule', 'start_travel', 'mark_arrived',
+            'approve_manual_arrival', 'start',
+        ];
+        if (($booking['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly'
+            && (in_array($action, $retiredLegacyActions, true)
+                || ($action === 'complete' && $this->actorRole === 'worker'))) {
+            throw new BookingStateMachineException(
+                'Legacy hourly operational lifecycle actions are retired. Historical records remain available for review.',
+                410
+            );
+        }
+
         $normalizedAction = $action === 'reject' ? 'decline' : $action;
         if ($this->actorRole === 'customer' && (int)$booking['customer_id'] !== $this->actorId) {
             throw new BookingStateMachineException('Not your booking.', 403);

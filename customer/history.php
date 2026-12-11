@@ -58,7 +58,7 @@ if ($bookings) {
       $bookingActivity[$event['booking_id']][] = $event;
     }
 
-    $compStmt = $pdo->prepare("SELECT id, booking_id, complainant_id, against_id, subject, complaint_type, dispute_scope, description, status, customer_reply, customer_replied_at FROM complaints WHERE booking_id IN ($ph) ORDER BY id DESC");
+    $compStmt = $pdo->prepare("SELECT id, booking_id, complainant_id, against_id, subject, complaint_type, dispute_scope, description, status, admin_notes, updated_at, customer_reply, customer_replied_at, respondent_reply FROM complaints WHERE booking_id IN ($ph) ORDER BY id DESC");
     $compStmt->execute($bIds);
     $bookingComplaints = [];
     foreach ($compStmt->fetchAll(PDO::FETCH_ASSOC) as $c) {
@@ -69,6 +69,31 @@ if ($bookings) {
     $bookingComplaints = [];
     $bookingPayments = [];
 }
+
+$activeOfferedQuotes = [];
+if (BookingPricing::specificQuoteEnabled($pdo) && BookingPricing::quotationSchemaReady($pdo)) {
+    $cmpStmt = $pdo->prepare("
+        SELECT q.id AS quotation_id, q.booking_id, q.total_amount, q.proposed_scheduled_at, q.expires_at,
+               u.name AS worker_name, {$scopeSql} AS service_scope,
+               COALESCE(wp.avg_rating, 0) AS avg_rating,
+               COALESCE((SELECT SUM(qi.line_amount) FROM booking_quotation_items qi WHERE qi.quotation_id = q.id AND qi.item_type = 'labor'), 0) AS labor_subtotal,
+               COALESCE((SELECT SUM(qi.line_amount) FROM booking_quotation_items qi WHERE qi.quotation_id = q.id AND qi.item_type = 'material'), 0) AS materials_subtotal
+        FROM booking_quotations q
+        JOIN bookings b ON b.id = q.booking_id
+        LEFT JOIN categories c ON b.category_id = c.id
+        JOIN users u ON u.id = b.worker_id
+        LEFT JOIN worker_profiles wp ON wp.user_id = u.id
+        WHERE b.customer_id = ?
+          AND b.booking_model = 'specific_quote'
+          AND b.status = 'quotation_pending'
+          AND q.status = 'offered'
+          AND q.expires_at > NOW()
+        ORDER BY q.total_amount ASC, q.expires_at ASC
+    ");
+    $cmpStmt->execute([(int)$user['id']]);
+    $activeOfferedQuotes = $cmpStmt->fetchAll(PDO::FETCH_ASSOC);
+}
+$lowestOfferedAmount = $activeOfferedQuotes ? min(array_map(static fn($r) => (float)$r['total_amount'], $activeOfferedQuotes)) : null;
 
 $pageTitle = 'Bookings';
 $extraHead = '<link rel="stylesheet" href="' . e(BASE_URL) . '/assets/css/customer_phase2b.css?v=1">';
@@ -156,6 +181,45 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php endif; ?>
 
+<?php if (count($activeOfferedQuotes) >= 2): ?>
+<section class="card" style="padding:1rem;margin-bottom:1.25rem;" aria-label="Compare active quotations">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-wrap:wrap;margin-bottom:.75rem;">
+    <div>
+      <h2 style="margin:0;font-size:1.05rem;">Compare Active Quotes (<?= count($activeOfferedQuotes) ?>)</h2>
+      <p style="margin:.2rem 0 0;font-size:.84rem;color:var(--text-secondary);">Compare itemized labor, materials, totals, and proposed schedules before accepting one offer.</p>
+    </div>
+  </div>
+  <div class="table-wrapper" style="overflow-x:auto;">
+    <table class="data-table" style="width:100%;font-variant-numeric:tabular-nums;">
+      <thead>
+        <tr>
+          <th>Worker</th>
+          <th>Service Scope</th>
+          <th>Labor</th>
+          <th>Materials</th>
+          <th>Total Quote</th>
+          <th>Proposed Schedule</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <?php foreach ($activeOfferedQuotes as $oq): $isLowest = $lowestOfferedAmount !== null && abs((float)$oq['total_amount'] - $lowestOfferedAmount) < 0.01; ?>
+        <tr>
+          <td><strong><?= e($oq['worker_name']) ?></strong><?php if ((float)$oq['avg_rating'] > 0): ?><div style="font-size:.75rem;color:var(--text-muted);">★ <?= number_format((float)$oq['avg_rating'], 1) ?></div><?php endif; ?></td>
+          <td><?= e($oq['service_scope']) ?> <span style="font-size:.75rem;color:var(--text-muted);">(#<?= (int)$oq['booking_id'] ?>)</span></td>
+          <td>₱<?= number_format((float)$oq['labor_subtotal'], 2) ?></td>
+          <td>₱<?= number_format((float)$oq['materials_subtotal'], 2) ?></td>
+          <td><strong>₱<?= number_format((float)$oq['total_amount'], 2) ?></strong><?php if ($isLowest): ?><div><span class="badge badge-success" style="font-size:.68rem;">Lowest total</span></div><?php endif; ?></td>
+          <td><?= e(date('M j, Y · g:i A', strtotime($oq['proposed_scheduled_at']))) ?></td>
+          <td><a class="btn btn-primary btn-sm" href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$oq['booking_id'] ?>#quotation-<?= (int)$oq['quotation_id'] ?>">Review &amp; Accept</a></td>
+        </tr>
+        <?php endforeach; ?>
+      </tbody>
+    </table>
+  </div>
+</section>
+<?php endif; ?>
+
 <?php if (empty($bookings)): ?>
 <div class="empty-state card">
   <div class="empty-state-icon"><?= svgIcon('clipboard', 36) ?></div>
@@ -241,15 +305,26 @@ include __DIR__ . '/../includes/header.php';
             <?php if ($b['status'] === 'unavailable_conflict'): ?>
               <small style="display:block;color:var(--text-secondary);margin-top:2px;">The schedule is no longer available. <a href="<?= BASE_URL ?>/customer/<?= BookingPricing::specificQuoteEnabled($pdo) ? 'discover.php' : 'book.php' ?>">Choose another worker or time</a>.</small>
             <?php endif; ?>
-            <?php foreach ($bookingComplaints[$b['id']] ?? [] as $c): ?>
+            <?php foreach ($bookingComplaints[$b['id']] ?? [] as $c):
+              $cBadgeCls = match ((string)$c['status']) {
+                'resolved', 'not_upheld', 'dismissed' => 'badge-success',
+                'under_review' => 'badge-warning',
+                default => 'badge-danger',
+              };
+            ?>
               <div class="history-dispute-box">
-                <div style="font-weight:700;color:#EF4444;display:flex;align-items:center;justify-content:space-between;gap:4px;">
-                  <span>Dispute: <?= e(ucwords(str_replace('_', ' ', (string)$c['complaint_type']))) ?></span>
-                  <span class="badge" style="font-size:0.6rem;background:#EF4444;color:#fff;"><?= ucfirst(str_replace('_',' ',$c['status'])) ?></span>
+                <div style="font-weight:700;color:var(--text-primary);display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <span>Dispute #<?= (int)$c['id'] ?>: <?= e(ucwords(str_replace('_', ' ', (string)$c['complaint_type']))) ?></span>
+                  <span class="badge <?= $cBadgeCls ?>" style="font-size:0.68rem;"><?= e(ucwords(str_replace('_',' ',(string)$c['status']))) ?></span>
                 </div>
-                <div style="color:var(--text-secondary);margin:3px 0;font-size:0.72rem;"><?= e(substr($c['subject'], 0, 40)) ?></div>
+                <div style="color:var(--text-secondary);margin:3px 0;font-size:0.78rem;"><?= e($c['subject']) ?></div>
+                <?php if (!empty($c['admin_notes'])): ?>
+                  <div style="color:var(--text-primary);font-size:0.75rem;background:var(--bg-secondary);border-left:3px solid var(--color-info);padding:5px 8px;border-radius:6px;margin-top:5px;">
+                    <strong>Administrator Decision:</strong> <?= e($c['admin_notes']) ?>
+                  </div>
+                <?php endif; ?>
                 <?php if (!empty($c['customer_reply'])): ?>
-                  <div style="color:var(--color-primary);font-size:0.7rem;background:var(--bg-secondary);padding:4px 6px;border-radius:4px;margin-top:4px;">
+                  <div style="color:var(--color-primary-text);font-size:0.75rem;background:var(--bg-secondary);padding:4px 6px;border-radius:6px;margin-top:4px;">
                     <strong>Your Statement:</strong> <?= e($c['customer_reply']) ?>
                   </div>
                 <?php elseif ($c['against_id'] == $user['id'] && in_array($c['status'], ['open','under_review'], true)): ?>

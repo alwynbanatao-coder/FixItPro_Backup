@@ -146,3 +146,15 @@ a.worker-cal-event:hover{text-decoration:underline;color:var(--color-primary-tex
   .dashboard-main :is(button, .btn) { max-width:100%; white-space:normal; }
   .dashboard-main form { min-width:0; }
 }
+
+
+/* Mobile scroll reduction & reduced-motion parity */
+@media (max-width: 768px) {
+  .worker-jobs-bars { height: 145px; }
+  .worker-reports-header ~ .kpi-grid .kpi-card { padding: 0.7rem 0.75rem; min-height: 0; }
+  .profile-page-layout .profile-editor { padding: 0.85rem; }
+  .worker-schedule-layout { gap: 0.75rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .worker-payment-list-item, .profile-jump-pill, .worker-cal-list-row { transition: none !important; animation: none !important; }
+}

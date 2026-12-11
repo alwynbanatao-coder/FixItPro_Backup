@@ -1,3 +1,49 @@
+function formatServiceQuantityLabel(quantity, unit) {
+    let quantityText = String(quantity ?? '').trim();
+    if (/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(quantityText)) {
+        if (/[eE]/.test(quantityText)) {
+            quantityText = Number(quantityText).toFixed(12);
+        }
+        const negative = quantityText.startsWith('-');
+        const unsigned = quantityText.replace(/^[+-]/, '');
+        const [wholePart = '0', fractionPart = ''] = unsigned.split('.');
+        const whole = wholePart.replace(/^0+/, '') || '0';
+        const fraction = fractionPart.replace(/0+$/, '');
+        quantityText = `${negative && (whole !== '0' || fraction !== '') ? '-' : ''}${whole}${fraction ? `.${fraction}` : ''}`;
+    }
+
+    const unitText = String(unit ?? '').trim();
+    if (!quantityText || !unitText) {
+        return unitText ? `${quantityText} ${unitText}`.trim() : quantityText;
+    }
+
+    const unitPlurals = {
+        job: 'jobs',
+        room: 'rooms',
+        unit: 'units',
+        hour: 'hours',
+        meter: 'meters',
+        piece: 'pieces',
+        visit: 'visits',
+        point: 'points',
+        fixture: 'fixtures',
+        item: 'items'
+    };
+    const unitKey = unitText.toLowerCase();
+    if (Object.values(unitPlurals).includes(unitKey)) {
+        return `${quantityText} ${unitText}`;
+    }
+    if (Object.prototype.hasOwnProperty.call(unitPlurals, unitKey) && quantityText !== '1') {
+        const plural = unitPlurals[unitKey];
+        const formattedPlural = unitText === unitText.toUpperCase()
+            ? plural.toUpperCase()
+            : (unitText === unitText.toLowerCase() ? plural : plural[0].toUpperCase() + plural.slice(1));
+        return `${quantityText} ${formattedPlural}`;
+    }
+
+    return `${quantityText} ${unitText}`;
+}
+
 window.FixItDiscoveryMount = function () {
     const lifecycle = new AbortController();
     const timers = new Set();
@@ -214,6 +260,7 @@ window.FixItDiscoveryMount = function () {
     const HAS_SAVED_PIN = form.dataset.hasSavedPin === '1';
     const CUTOVER_ENABLED = form.dataset.cutoverEnabled === '1';
     const WORKER_PROFILE_URL = form.dataset.workerProfileUrl || '';
+    const APP_BASE_URL = (form.dataset.api || '').replace(/\/api\/dss\.php(?:\?.*)?$/, '');
     let preselectedWorkerId = Number.parseInt(form.dataset.preselectedWorkerId || '0', 10) || 0;
 
     let currentStep = 1;
@@ -834,7 +881,7 @@ window.FixItDiscoveryMount = function () {
                 const p = document.createElement('p');
                 p.style.margin = '0 0 .35rem';
                 p.style.fontSize = '.9rem';
-                p.textContent = `${m.name} × ${qty} (${m.unit})`;
+                p.textContent = `${m.name} × ${formatServiceQuantityLabel(qty, m.unit)}`;
                 svcBox.appendChild(p);
             });
         }
@@ -917,6 +964,27 @@ window.FixItDiscoveryMount = function () {
 
     function workerStatus(worker) {
         return worker.is_available ? 'Online' : 'Offline / Advance Booking';
+    }
+
+    function workerProfileHref(workerId) {
+        const params = new URLSearchParams({ id: String(Number(workerId)) });
+        const services = selectedServiceIds();
+        if (services.length) params.set('services', services.join(','));
+        return `${WORKER_PROFILE_URL}?${params.toString()}`;
+    }
+
+    function openWorkerProfile(worker) {
+        if (!WORKER_PROFILE_URL) return;
+        if (!window.FixItWorkerProfileModal) {
+            window.location.href = workerProfileHref(worker.id);
+            return;
+        }
+        window.FixItWorkerProfileModal.open(Number(worker.id), worker, {
+            baseUrl: APP_BASE_URL,
+            serviceIds: selectedServiceIds(),
+            loadProfile: true,
+            onChoose: selectedWorkerProfile => selectWorkerForBooking(selectedWorkerProfile),
+        });
     }
 
     function workerRating(worker) {
@@ -1048,17 +1116,22 @@ window.FixItDiscoveryMount = function () {
             selectBtn.textContent = CUTOVER_ENABLED ? 'Select worker' : 'View profile';
             selectBtn.addEventListener('click', () => {
                 if (CUTOVER_ENABLED) selectWorkerForBooking(w);
-                else if (WORKER_PROFILE_URL) window.location.href = `${WORKER_PROFILE_URL}?id=${Number(w.id)}`;
+                else openWorkerProfile(w);
             });
             actions.appendChild(selectBtn);
 
             if (WORKER_PROFILE_URL && CUTOVER_ENABLED) {
                 const profileLink = document.createElement('a');
                 profileLink.className = 'btn btn-ghost btn-sm';
-                profileLink.href = `${WORKER_PROFILE_URL}?id=${Number(w.id)}`;
+                profileLink.href = workerProfileHref(w.id);
                 profileLink.target = '_blank';
                 profileLink.rel = 'noopener';
                 profileLink.textContent = 'View profile';
+                profileLink.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openWorkerProfile(w);
+                });
                 actions.appendChild(profileLink);
             }
 
@@ -1135,8 +1208,13 @@ window.FixItDiscoveryMount = function () {
             if (WORKER_PROFILE_URL) {
                 const profile = document.createElement('a');
                 profile.className = 'btn btn-ghost btn-sm';
-                profile.href = `${WORKER_PROFILE_URL}?id=${Number(w.id)}`;
+                profile.href = workerProfileHref(w.id);
                 profile.target = '_blank'; profile.rel = 'noopener'; profile.textContent = 'View profile';
+                profile.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openWorkerProfile(w);
+                });
                 actions.append(profile);
             }
             popup.append(actions);

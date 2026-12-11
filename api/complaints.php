@@ -103,6 +103,21 @@ if ($action === 'reply') {
         if ($updateStmt->rowCount() !== 1) {
             throw new RuntimeException('The complaint statement was already submitted.');
         }
+
+        // Notify active administrators that a new complaint statement was submitted
+        $adminIds = $pdo->query("SELECT id FROM users WHERE role='admin' AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
+        if ($adminIds) {
+            $actorLabel = $isRespondent ? 'Respondent' : 'Complainant';
+            $notifyAdmin = $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id");
+            foreach ($adminIds as $aid) {
+                $notifyAdmin->execute([
+                    (int)$aid,
+                    "New statement on Complaint #{$complaintId}",
+                    "{$actorLabel} submitted a statement on Complaint #{$complaintId} (Booking #{$complaint['booking_id']}).",
+                    "complaint:{$complaintId}:reply:" . ($isRespondent ? 'resp' : 'comp') . ":{$aid}",
+                ]);
+            }
+        }
         $pdo->commit();
     } catch (Throwable $exception) {
         if ($pdo->inTransaction()) {

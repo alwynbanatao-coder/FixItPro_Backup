@@ -56,9 +56,9 @@ if (!function_exists('navItem')) {
 <aside class="sidebar" id="sidebar">
     <div class="sidebar-header">
         <a href="<?= BASE_URL ?>/" class="nav-logo">
-            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
+            <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" decoding="async" fetchpriority="high">
         </a>
-        <button class="sidebar-close" id="sidebarClose" aria-label="Close sidebar"><?= svgIcon('x-mark', 18) ?></button>
+        <button type="button" class="sidebar-close" id="sidebarClose" aria-label="Close sidebar"><?= svgIcon('x-mark', 18) ?></button>
     </div>
 
     <nav class="sidebar-nav" aria-label="Main navigation">

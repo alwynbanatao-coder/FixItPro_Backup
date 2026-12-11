@@ -69,7 +69,7 @@
     return scriptFree || typeof cleanup === 'function'
       || typeof window.FixItShellPage?.unmount === 'function';
   }
-  function allowedTarget(doc, url) {
+  function allowedTarget(doc, url, tabSwap = false) {
     const path = pathInApp(url);
     const safe = safePages[role]?.has(path);
     const module = moduleUrl(doc);
@@ -77,7 +77,8 @@
     const pageScript = main?.querySelector('script[type="application/x-fixitpro-shell-page"]');
     const targetRole = doc.querySelector('meta[name="fixitpro-shell-role"]')?.content;
     const layoutClasses = body => Array.from(body.classList).filter(name => name !== 'sidebar-compact').sort().join(' ');
-    if (!path || (!safe && !module) || !main || targetRole !== role
+    const samePageTab = tabSwap && path === pathInApp(new URL(currentUrl));
+    if (!path || (!safe && !module && !samePageTab) || !main || targetRole !== role
       || layoutClasses(doc.body) !== layoutClasses(document.body)) return null;
     if (main.querySelector('script:not([type="application/json"]):not([type="application/x-fixitpro-shell-dependency"]):not([type="application/x-fixitpro-shell-page"])')) return null;
     if (!sameNavigation(sidebar, doc.querySelector('#sidebar'))) return null;
@@ -164,9 +165,9 @@
     executable.remove();
     if (typeof window.FixItShellPage?.unmount !== 'function') throw new Error('Page cleanup is missing');
   }
-  async function navigate(url, { pop = false, restoreY = 0 } = {}) {
-    if (committing) { queuedNavigation = { url, pop, restoreY }; return; }
-    if (!currentCanLeave()) { location.assign(url.href); return; }
+  async function navigate(url, { pop = false, restoreY = 0, tabSwap = false } = {}) {
+    if (committing) { queuedNavigation = { url, pop, restoreY, tabSwap }; return; }
+    if (!currentCanLeave() && !tabSwap) { setLoading(true); location.assign(url.href); return; }
     const id = ++requestId;
     pending?.abort();
     pending = new AbortController();
@@ -184,7 +185,7 @@
       if (!response.ok || !(response.headers.get('Content-Type') || '').includes('text/html')) throw new Error('Page response unavailable');
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
       if (id !== requestId) return;
-      const target = allowedTarget(doc, url);
+      const target = allowedTarget(doc, url, tabSwap);
       if (!target) { location.assign(url.href); return; }
       await Promise.all(target.styles.map(style => {
         if (Array.from(document.head.querySelectorAll('link[rel="stylesheet"]')).some(link => link.href === style.href)) return;
@@ -221,6 +222,19 @@
       }
       window.FixItAppMountCommon?.(next);
       window.FixItAppMountForms?.();
+      window.FixItInitComboboxes?.(next);
+      window.FixItInitResponsiveTables?.(next);
+      window.FixItInitPasswordToggles?.(next);
+      if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        next.classList.add(tabSwap ? 'fx-tab-panel-entering' : 'fx-page-enter');
+        const cards = next.querySelectorAll(':scope > .kpi-grid > .kpi-card, :scope > .card, :scope > section, .booking-card, .worker-request-card');
+        cards.forEach((el, idx) => {
+          if (idx < 8) {
+            el.style.setProperty('--stagger-index', String(idx));
+            el.classList.add('fx-stagger-enter');
+          }
+        });
+      }
       document.dispatchEvent(new CustomEvent('fixitpro:page-mounted', { detail: { url: url.href, main: next } }));
       if (!pop) history.pushState({ fixitproShell: { scrollY: 0 } }, '', url.href);
       currentUrl = url.href;
@@ -261,18 +275,24 @@
   document.addEventListener('change', markDirty);
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest?.('.sidebar-nav a[href], .mobile-bottom-nav a[href], a[data-shell-nav][href]');
-    if (!link || link.hasAttribute('download') || link.target && link.target !== '_self') return;
+    const tabLink = event.target.closest?.('.filter-tabs a[href], .status-tabs a[href], .admin-section-nav a[href], .context-navigation a[href], .tab-bar a[href], [data-async-tabs] a[href]');
+    const navLink = event.target.closest?.('.sidebar-nav a[href], .mobile-bottom-nav a[href], a[data-shell-nav][href]');
+    const link = tabLink || navLink;
+    if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
     let url;
     try { url = new URL(link.href, location.href); } catch { return; }
     if (!pathInApp(url)) return;
     const here = new URL(currentUrl);
     if (url.pathname === here.pathname && url.search === here.search && url.hash) return;
     if (url.href === currentUrl) { event.preventDefault(); return; }
-    if (!committing && !currentCanLeave()) return;
+    const isTabSwap = Boolean(tabLink && url.pathname === here.pathname);
+    if (!committing && !currentCanLeave() && !isTabSwap) {
+      setLoading(true);
+      return;
+    }
     if (!confirmLeave()) { event.preventDefault(); return; }
     event.preventDefault();
-    navigate(url);
+    navigate(url, { tabSwap: isTabSwap });
   }, true);
   let scrollFrame = 0;
   window.addEventListener('scroll', () => {
@@ -289,6 +309,11 @@
     if (url.pathname === here.pathname && url.search === here.search) { currentUrl = url.href; return; }
     if (!confirmLeave()) { history.pushState(history.state, '', currentUrl); return; }
     navigate(url, { pop: true, restoreY: event.state?.fixitproShell?.scrollY || 0 });
+  });
+  window.addEventListener('pageshow', () => {
+    const bar = document.getElementById('shellNavProgress');
+    if (bar) { bar.classList.remove('is-loading', 'is-done'); }
+    document.getElementById('main-content')?.classList.remove('is-shell-loading');
   });
   window.addEventListener('hashchange', () => { currentUrl = location.href; });
   window.FixItShell = Object.freeze({

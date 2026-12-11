@@ -211,15 +211,15 @@ $monthlyJobs->execute([$user['id']]);
 $monthlyJobs = $monthlyJobs->fetchAll();
 
 $workerNoShowComplaintsStmt = $pdo->prepare("
-    SELECT c.id,c.booking_id,c.subject,c.description,c.status,c.respondent_reply,c.respondent_replied_at,c.created_at,
+    SELECT c.id,c.booking_id,c.complainant_id,c.against_id,c.complaint_type,c.subject,c.description,c.status,c.admin_notes,c.updated_at,c.respondent_reply,c.respondent_replied_at,c.created_at,
            customer.name AS customer_name
     FROM complaints c
     JOIN users customer ON customer.id=c.complainant_id
-    WHERE c.against_id=? AND c.complaint_type='worker_no_show'
-      AND c.status IN ('open','under_review')
-    ORDER BY c.created_at DESC
+    WHERE c.against_id=? OR c.complainant_id=?
+    ORDER BY FIELD(c.status,'open','under_review','upheld','not_upheld','resolved','dismissed'), c.created_at DESC
+    LIMIT 20
 ");
-$workerNoShowComplaintsStmt->execute([$user['id']]);
+$workerNoShowComplaintsStmt->execute([$user['id'], $user['id']]);
 $workerNoShowComplaints = $workerNoShowComplaintsStmt->fetchAll(PDO::FETCH_ASSOC);
 
 $pageTitle = 'Reports & Earnings';
@@ -251,27 +251,45 @@ include __DIR__ . '/../includes/header.php';
 
 <?php if ($workerNoShowComplaints): ?>
 <section class="card mb-3" aria-labelledby="worker-no-show-title">
-  <h2 id="worker-no-show-title" style="font-size:1.25rem">Worker no-show complaints</h2>
-  <p>These allegations are under administrator review. You may submit one statement per complaint; the administrator can see it before deciding.</p>
-  <?php foreach ($workerNoShowComplaints as $complaint): ?>
-  <article style="border-top:1px solid var(--border);padding:1rem 0">
-    <h3 style="font-size:.95rem">Complaint #<?= (int)$complaint['id'] ?> · Booking #<?= (int)$complaint['booking_id'] ?></h3>
-    <p><strong><?= e($complaint['subject']) ?></strong> — filed by <?= e($complaint['customer_name']) ?> on <?= e(date('M d, Y g:i A', strtotime($complaint['created_at']))) ?></p>
-    <p style="white-space:pre-wrap"><?= e($complaint['description']) ?></p>
-    <?php if ($complaint['respondent_reply'] !== null): ?>
-      <div class="alert alert-info">
-        <strong>Your statement was submitted<?= $complaint['respondent_replied_at'] ? ' on ' . e(date('M d, Y g:i A', strtotime($complaint['respondent_replied_at']))) : '' ?>.</strong>
-        <p style="white-space:pre-wrap;margin:.5rem 0 0"><?= e($complaint['respondent_reply']) ?></p>
+  <h2 id="worker-no-show-title" style="font-size:1.2rem;margin-bottom:.25rem;">Complaints &amp; Dispute Cases</h2>
+  <p style="font-size:.86rem;color:var(--text-secondary);margin-bottom:.75rem;">Track open and resolved disputes linked to your bookings, submit your statement when requested, and view administrator decisions.</p>
+  <?php foreach ($workerNoShowComplaints as $complaint):
+    $wcStatus = (string)($complaint['status'] ?? 'open');
+    $wcBadge = match ($wcStatus) {
+      'resolved', 'not_upheld', 'dismissed' => 'badge-success',
+      'under_review' => 'badge-warning',
+      default => 'badge-danger',
+    };
+    $wcOpen = in_array($wcStatus, ['open', 'under_review'], true);
+    $wcIsRespondent = (int)$complaint['against_id'] === (int)$user['id'];
+  ?>
+  <article style="border-top:1px solid var(--border);padding:.85rem 0">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:.5rem;flex-wrap:wrap;margin-bottom:.35rem;">
+      <h3 style="font-size:.95rem;margin:0;">Complaint #<?= (int)$complaint['id'] ?> · Booking #<?= (int)$complaint['booking_id'] ?> <small style="color:var(--text-muted);font-weight:500;">(<?= e(ucwords(str_replace('_', ' ', (string)$complaint['complaint_type']))) ?>)</small></h3>
+      <span class="badge <?= $wcBadge ?>"><?= e(ucwords(str_replace('_', ' ', $wcStatus))) ?></span>
+    </div>
+    <p style="margin:.2rem 0 .35rem;font-size:.86rem;"><strong><?= e($complaint['subject']) ?></strong> — filed by <?= e($complaint['customer_name']) ?> on <?= e(date('M d, Y g:i A', strtotime($complaint['created_at']))) ?></p>
+    <p style="white-space:pre-wrap;font-size:.86rem;margin:0 0 .5rem;"><?= e($complaint['description']) ?></p>
+    <?php if (!empty($complaint['admin_notes'])): ?>
+      <div class="alert alert-info" style="margin:.5rem 0;">
+        <strong>Administrator Decision<?= !empty($complaint['updated_at']) ? ' (' . e(date('M d, Y', strtotime($complaint['updated_at']))) . ')' : '' ?>:</strong>
+        <p style="white-space:pre-wrap;margin:.3rem 0 0;"><?= e($complaint['admin_notes']) ?></p>
       </div>
-    <?php else: ?>
-      <form method="POST" action="<?= BASE_URL ?>/api/complaints.php" data-complaint-reply class="no-loader" style="display:grid;gap:.5rem">
+    <?php endif; ?>
+    <?php if ($complaint['respondent_reply'] !== null): ?>
+      <div class="alert alert-info" style="margin:.5rem 0 0;">
+        <strong>Your statement was submitted<?= $complaint['respondent_replied_at'] ? ' on ' . e(date('M d, Y g:i A', strtotime($complaint['respondent_replied_at']))) : '' ?>.</strong>
+        <p style="white-space:pre-wrap;margin:.35rem 0 0"><?= e($complaint['respondent_reply']) ?></p>
+      </div>
+    <?php elseif ($wcOpen && $wcIsRespondent): ?>
+      <form method="POST" action="<?= BASE_URL ?>/api/complaints.php" data-complaint-reply class="no-loader" style="display:grid;gap:.5rem;margin-top:.5rem;">
         <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
         <input type="hidden" name="action" value="reply">
         <input type="hidden" name="complaint_id" value="<?= (int)$complaint['id'] ?>">
         <label for="worker-complaint-reply-<?= (int)$complaint['id'] ?>">Your one-time statement to the administrator</label>
         <textarea id="worker-complaint-reply-<?= (int)$complaint['id'] ?>" name="reply" class="form-control" rows="3" minlength="5" maxlength="2000" required></textarea>
         <div data-reply-error class="alert alert-danger" role="alert" aria-live="polite" hidden></div>
-        <button type="submit" class="btn btn-primary">Submit statement once</button>
+        <button type="submit" class="btn btn-primary btn-sm">Submit statement once</button>
       </form>
     <?php endif; ?>
   </article>

@@ -55,11 +55,16 @@ $mobileChatBadge = '<span class="mobile-bottom-badge" data-chat-unread-badge' . 
       <span class="mobile-bottom-icon"><?= svgIcon('message', 20) ?><?= $mobileChatBadge ?></span>
       <span>Chat</span>
     </a>
-    <a href="<?= BASE_URL ?>/customer/profile.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'profile.php') ? 'active' : '' ?>">
+    <a href="<?= BASE_URL ?>/customer/profile.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'profile.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'profile.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('user', 20) ?></span><span>Account</span>
     </a>
   <?php elseif ($isWorker): ?>
-    <?php $footerWorkerQuotes = isset($pdo) && BookingPricing::specificQuoteEnabled($pdo); ?>
+    <?php
+      $footerWorkerQuotes = isset($pdo) && BookingPricing::specificQuoteEnabled($pdo);
+      $isWorkerMoreActive = $isWorkerReportsActive
+        || str_ends_with($currentScript, 'profile.php')
+        || str_ends_with($currentScript, 'verification.php');
+    ?>
     <a href="<?= BASE_URL ?>/worker/dashboard.php" class="mobile-bottom-item <?= $isWorkerHomeActive ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'dashboard.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('home', 20) ?></span>
       <span>Home</span>
@@ -78,6 +83,16 @@ $mobileChatBadge = '<span class="mobile-bottom-badge" data-chat-unread-badge' . 
       <span class="mobile-bottom-icon"><?= svgIcon('calendar', 20) ?></span>
       <span>Schedule</span>
     </a>
+    <?php if ($footerWorkerQuotes): ?>
+    <button type="button" class="mobile-bottom-item <?= $isWorkerMoreActive ? 'active' : '' ?>" id="mobileMenuBtn" aria-label="Open menu drawer">
+      <span class="mobile-bottom-icon">
+        <svg width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </span>
+      <span>Menu</span>
+    </button>
+    <?php else: ?>
     <a href="<?= BASE_URL ?>/worker/reports.php" class="mobile-bottom-item <?= $isWorkerReportsActive ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'reports.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('chart', 20) ?></span>
       <span>Reports</span>
@@ -86,6 +101,7 @@ $mobileChatBadge = '<span class="mobile-bottom-badge" data-chat-unread-badge' . 
       <span class="mobile-bottom-icon"><?= svgIcon('user', 20) ?></span>
       <span>Account</span>
     </a>
+    <?php endif; ?>
   <?php elseif ($isAdmin): ?>
     <a href="<?= BASE_URL ?>/admin/dashboard.php" class="mobile-bottom-item <?= str_ends_with($currentScript, 'dashboard.php') ? 'active' : '' ?>" <?= str_ends_with($currentScript, 'dashboard.php') ? 'aria-current="page"' : '' ?>>
       <span class="mobile-bottom-icon"><?= svgIcon('chart', 20) ?></span>
@@ -118,7 +134,7 @@ $mobileChatBadge = '<span class="mobile-bottom-badge" data-chat-unread-badge' . 
     <div class="footer-container">
         <div class="footer-brand">
             <a href="<?= BASE_URL ?>/" class="nav-logo">
-                <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro">
+                <img class="brand-logo-original" src="<?= BASE_URL ?>/assets/uploads/FixitProLogo-removebg-preview.png" alt="FixItPro" loading="lazy" decoding="async">
             </a>
             <p>Connecting customers with qualified local workers through transparent and convenient home-service booking in Bacolod City.</p>
         </div>
@@ -181,6 +197,6 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 </script>
 <?php endif; ?>
-<script src="<?= BASE_URL ?>/assets/js/phase6_forms.js?v=<?= filemtime(__DIR__ . '/../assets/js/phase6_forms.js') ?>"></script>
+<script src="<?= BASE_URL ?>/assets/js/phase6_forms.js?v=<?= filemtime(__DIR__ . '/../assets/js/phase6_forms.js') ?>" defer></script>
 </body>
 </html>

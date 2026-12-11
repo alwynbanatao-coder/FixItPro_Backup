@@ -10,6 +10,7 @@ window.FixItCustomerTracking = (() => {
     let stopped=false, generation=0, locationBusy=false, statusBusy=false;
     let locationTimer, statusTimer, expiryTimer, reloadTimer, locationRequest, statusRequest;
     let locationFailures=0, statusFailures=0, state='waiting', note='', metadata=null, freshUntil=0, releaseBoundary=0, verificationNeeded=false, lastFixTimestamp=0;
+    let lifecycleFingerprint=typeof config.lifecycleFingerprint==='string'?config.lifecycleFingerprint:null;
     const visible=()=>!doc?.hidden, online=()=>navigator.onLine!==false;
     function render() {
       const details={...metadata,age_ms:metadata?Math.max(0,metadata.initialAge+now()-metadata.observed):null,message:note,statusError:statusFailures>0};
@@ -106,6 +107,10 @@ window.FixItCustomerTracking = (() => {
         if(data.booking_id!==config.bookingId||data.cancellation_hold!==false||typeof data.tracking_eligible!=='boolean'
           ||!Number.isFinite(data.tracking_release_ms)||data.tracking_release_ms<releaseBoundary) {
           statusFailures=1;suppress('Location authorization could not be verified. Retrying automatically.');return;
+        }
+        if(typeof data.lifecycle_fingerprint==='string') {
+          if(lifecycleFingerprint!==null&&data.lifecycle_fingerprint!==lifecycleFingerprint){config.reload?.();return;}
+          lifecycleFingerprint=data.lifecycle_fingerprint;
         }
         config.onStatus?.(data);
         if(!data.tracking_eligible){stop('Tracking authorization ended for this booking.',true);return;}

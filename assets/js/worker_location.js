@@ -20,7 +20,8 @@ window.FixItWorkerLocation = (() => {
     let stopped = !config.enabled || !(config.bookingId > 0 && config.travelSessionMs > 0);
     let paused = false, permissionBlocked = false, timer = null, controller = null, watcher = null;
     let latestFix = null, fixWaiter = null, statusTimer = null, statusRequest = null, legacyPosition = false;
-    let releaseLock = null, generation = 0, inFlight = false, failures = 0, lastTimestamp = 0, lastUpload = -Infinity;
+    let arrivalRefreshBusy = false, lockHeld = false;
+    let releaseLock = null, generation = 0, inFlight = false, failures = 0, lastTimestamp = 0, lastUpload = -Infinity, lastUploadedFix = null;
     const visible = () => !doc?.hidden;
     const online = () => navigator.onLine !== false;
     const leaseValue = () => { try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; } };
@@ -30,6 +31,7 @@ window.FixItWorkerLocation = (() => {
     }
     function release() {
       releaseLock?.(); releaseLock = null;
+      lockHeld = false;
       try { if (leaseValue()?.owner === owner) localStorage.removeItem(key); } catch {}
     }
     function invalidate() {
@@ -74,6 +76,14 @@ window.FixItWorkerLocation = (() => {
       try {
         watcher=navigator.geolocation.watchPosition(fix => {
           if (stopped || paused || !visible() || !online()) return;
+          if (fix?.coords && Number.isFinite(fix.coords.latitude) && Number.isFinite(fix.coords.longitude)) {
+            config.onFix?.({
+              lat: fix.coords.latitude,
+              lng: fix.coords.longitude,
+              accuracy: fix.coords.accuracy,
+              timestamp: Math.trunc(fix.timestamp)
+            });
+          }
           if (fixWaiter) { const waiter=fixWaiter; fixWaiter=null; clearTimeout(waiter.timeout); waiter.resolve(fix); }
           else if (Math.trunc(fix.timestamp)>Math.trunc(latestFix?.timestamp || 0)) latestFix=fix;
         }, error => {
@@ -131,7 +141,7 @@ window.FixItWorkerLocation = (() => {
       } finally { clearTimeout(timeout); request.signal.removeEventListener('abort',onAbort); if (controller===request) controller=null; }
     }
     async function upload(usingLock) {
-      if (stopped || paused || inFlight) return;
+      if (stopped || paused || inFlight || arrivalRefreshBusy) return;
       if (!visible() || !online()) { pause(!visible() ? 'GPS paused while this page is hidden. Return to this booking to resume.' : 'You are offline. GPS will resume for this booking when the connection returns.'); return; }
       if (!usingLock && !lease()) { if (!paused) { message('Location updates are running in another tab.'); schedule(() => upload(false),interval); } return; }
       if (now()-lastUpload < interval) { schedule(() => upload(usingLock),interval-(now()-lastUpload)); return; }
@@ -149,7 +159,8 @@ window.FixItWorkerLocation = (() => {
         if (stopped || paused || attempt!==generation) return;
         if (result.stop_tracking) { stop(result.error || 'This travel session ended. Open another booking explicitly.'); return; }
         if (!response.ok || !result.success) throw Error(result.error || 'Location upload failed.');
-        lastTimestamp=fix.timestamp; lastUpload=now(); failures=0;
+        lastTimestamp=fix.timestamp; lastUpload=now(); lastUploadedFix=fix; failures=0;
+        config.onFix?.(fix);
         message('Location sharing is active for this booking only. Keep this page visible during travel.');
       } catch(error) {
         if (stopped || paused || attempt!==generation || error.cancelled) return;
@@ -172,11 +183,67 @@ window.FixItWorkerLocation = (() => {
         await navigator.locks.request(key,{ifAvailable:true},async lock => {
           if (!lock || stopped || paused || attempt!==generation) { if (!stopped && !paused) message('Location updates are running in another tab.'); return; }
           const held=new Promise(resolve => { releaseLock=resolve; });
+          lockHeld=true;
           watch(); checkStatus();
           upload(true); await held;
         });
         if (attempt===generation) schedule(acquire,interval);
       } catch { if (!stopped && !paused) upload(false); }
+    }
+    async function refreshForArrival() {
+      if (stopped || paused || !visible() || !online()) {
+        throw new Error('GPS sharing is paused. Keep this booking page visible and online, then retry location access.');
+      }
+      if (window.isSecureContext===false || !navigator.geolocation?.getCurrentPosition) {
+        throw new Error('This browser cannot provide GPS. Allow location access or use manual arrival confirmation.');
+      }
+      const leader = navigator.locks?.request ? lockHeld : lease();
+      if (!leader) throw new Error('GPS updates are not active in this tab. Return to the booking tab sharing location and retry.');
+      if (arrivalRefreshBusy) throw new Error('A GPS refresh is already in progress. Wait briefly and try again.');
+      arrivalRefreshBusy=true;
+      const attempt=generation;
+      const usingLock=Boolean(navigator.locks?.request);
+      try {
+        const waitUntil=Date.now()+15000;
+        while(inFlight&&Date.now()<waitUntil) {
+          await new Promise(resolve=>setTimeout(resolve,100));
+          if(stopped||paused||attempt!==generation) throw new Error('GPS refresh was interrupted. Keep this booking page visible and try again.');
+        }
+        if(inFlight) throw new Error('A GPS upload is still in progress. Wait briefly and try again.');
+        const receivedAge=now()-lastUpload;
+        const fixAge=lastUploadedFix ? Date.now()-lastUploadedFix.timestamp : Infinity;
+        if(lastUploadedFix&&receivedAge>=0&&receivedAge<50000&&fixAge>=0&&fixAge<50000
+          &&lastUploadedFix.timestamp>=config.travelSessionMs) {
+          if(!(await verify(attempt))||stopped||paused||attempt!==generation) {
+            throw new Error('Booking eligibility could not be verified. Retry location access before confirming arrival.');
+          }
+          return;
+        }
+        const raw=await new Promise((resolve,reject)=>navigator.geolocation.getCurrentPosition(resolve,reject,
+          {enableHighAccuracy:true,maximumAge:0,timeout:15000}));
+        if(stopped||paused||attempt!==generation) throw new Error('GPS refresh was interrupted. Keep this booking page visible and try again.');
+        const fix=validate(raw);
+        if(fix.timestamp<=lastTimestamp) throw new Error('Your device has not provided a newer GPS fix yet. Wait for a fresh update or use manual arrival confirmation.');
+        if(!(await verify(attempt))||stopped||paused||attempt!==generation) {
+          throw new Error('Booking eligibility could not be verified. Retry location access before confirming arrival.');
+        }
+        const {response,result}=await send({...fix,booking_id:config.bookingId,travel_started_at_ms:config.travelSessionMs,csrf_token:config.csrf},attempt);
+        if(stopped||paused||attempt!==generation) throw new Error('GPS refresh was interrupted. Keep this booking page visible and try again.');
+        if(result.stop_tracking) {
+          stop(result.error||'This travel session ended. Open another booking explicitly.');
+          throw new Error(result.error||'This travel session ended. Refresh the booking before confirming arrival.');
+        }
+        if(!response.ok||!result.success) throw new Error(result.error||'Could not save a fresh GPS fix. Retry location access.');
+        lastTimestamp=fix.timestamp;lastUpload=now();lastUploadedFix=fix;failures=0;
+        config.onFix?.(fix);
+        message('Location sharing is active for this booking only. Keep this page visible during travel.');
+      } catch(error) {
+        if(error?.code) throw new Error(describeError(error)+' Retry location access or use manual arrival confirmation.');
+        throw error;
+      } finally {
+        arrivalRefreshBusy=false;
+        if(!stopped&&!paused&&attempt===generation) schedule(()=>upload(usingLock),interval);
+      }
     }
     function retry() {
       if (stopped) return false;
@@ -184,7 +251,7 @@ window.FixItWorkerLocation = (() => {
       if (!visible() || !online()) { pause(!visible() ? 'Return to this booking tab to resume GPS.' : 'Offline. Location access will resume when your connection returns.'); return false; }
       schedule(acquire,0); return true;
     }
-    const control=Object.freeze({stop,retry,isStopped:()=>stopped});
+    const control=Object.freeze({stop,retry,refreshForArrival,isStopped:()=>stopped});
     instances.set(config.workerId,{identity,control});
     config.retryElement?.addEventListener('click',retry);
     window.addEventListener('pagehide',() => stop(),{once:true});

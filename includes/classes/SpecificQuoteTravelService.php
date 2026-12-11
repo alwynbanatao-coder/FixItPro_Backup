@@ -8,6 +8,7 @@ require_once __DIR__ . '/BookingCancellation.php';
 require_once __DIR__ . '/WorkerSpecificServiceManagement.php';
 require_once __DIR__ . '/TravelDelayPolicy.php';
 require_once __DIR__ . '/ArrivalPolicy.php';
+require_once __DIR__ . '/../audit.php';
 
 /**
  * Mutually authorized travel readiness, departure, pre-departure cancellation,
@@ -470,12 +471,12 @@ final class SpecificQuoteTravelService {
 
     public function cancelBeforeDeparture(int $bookingId, string $reason = ''): string {
         return $this->atomic(function () use ($bookingId, $reason): string {
-            $u = $this->actor(['customer', 'worker']);
+            $u = $this->actor(['customer', 'worker', 'admin']);
             $uid = (int)$u['id'];
             $role = (string)$u['role'];
             $b = $this->lockBooking($bookingId, $role, $uid);
             if (($b['status'] ?? '') === 'quotation_pending') {
-                if ($role !== 'customer') {
+                if (!in_array($role, ['customer', 'admin'], true)) {
                     throw new DomainException('Workers must decline a pending request instead of cancelling it.', 403);
                 }
                 if (!empty($b['accepted_quotation_id']) || !empty($b['reservation_confirmed_at'])
@@ -483,10 +484,15 @@ final class SpecificQuoteTravelService {
                     throw new DomainException('This request already has a confirmed reservation and cannot be cancelled as pending.', 409);
                 }
                 $reason = trim($reason);
+                if ($role === 'admin' && mb_strlen($reason) < 10) {
+                    throw new InvalidArgumentException('Administrator cancellation requires a rationale of at least 10 characters.');
+                }
                 if (mb_strlen($reason) > 1000) {
                     throw new InvalidArgumentException('Cancellation reason cannot exceed 1000 characters.');
                 }
-                if ($reason === '') {
+                if ($role === 'admin') {
+                    $reason = 'Administrator cancelled the pending request: ' . $reason;
+                } elseif ($reason === '') {
                     $reason = 'Customer withdrew the request before accepting a quotation.';
                 } else {
                     $reason = 'Customer withdrew the request before accepting a quotation: ' . $reason;
@@ -497,16 +503,24 @@ final class SpecificQuoteTravelService {
                 foreach ($quotes->fetchAll(PDO::FETCH_COLUMN) as $quoteId) {
                     $withdraw->execute([mb_substr($reason, 0, 1000), (int)$quoteId]);
                 }
-                $upd = $this->p->prepare("UPDATE bookings SET status='cancelled',cancelled_by='customer',updated_at=NOW()
+                $upd = $this->p->prepare("UPDATE bookings SET status='cancelled',cancelled_by=?,updated_at=NOW()
                     WHERE id=? AND status='quotation_pending' AND accepted_quotation_id IS NULL
                       AND reservation_confirmed_at IS NULL AND travel_started_at IS NULL AND travel_started_at_ms IS NULL");
-                $upd->execute([$bookingId]);
+                $upd->execute([$role, $bookingId]);
                 if ($upd->rowCount() !== 1) {
                     throw new DomainException('Request state changed; refresh and try again.', 409);
                 }
                 $this->history($b, $uid, $role, 'cancelled', $reason);
-                $workerId = (int)$b['worker_id'];
-                $this->notify($workerId, 'Quotation Request Cancelled', "Booking #{$bookingId}: {$reason}", "quote-pre-cancel:{$bookingId}:{$workerId}");
+                if ($role === 'admin') {
+                    recordAdminAudit($this->p, $uid, 'booking.cancelled', 'booking', $bookingId, $reason,
+                        ['status' => 'quotation_pending'], ['status' => 'cancelled']);
+                }
+                $recipients = $role === 'admin'
+                    ? [(int)$b['customer_id'], (int)$b['worker_id']]
+                    : [(int)$b['worker_id']];
+                foreach ($recipients as $recipientId) {
+                    $this->notify($recipientId, 'Quotation Request Cancelled', "Booking #{$bookingId}: {$reason}", "quote-pre-cancel:{$bookingId}:{$recipientId}");
+                }
                 return 'cancelled';
             }
             if (($b['status'] ?? '') !== 'accepted') {
@@ -516,6 +530,9 @@ final class SpecificQuoteTravelService {
                 throw new DomainException('Ordinary cancellation is unavailable after departure. Use emergency or safety withdrawal if needed.', 409);
             }
             $reason = trim($reason);
+            if ($role === 'admin' && (mb_strlen($reason) < 10 || mb_strlen($reason) > 1000)) {
+                throw new InvalidArgumentException('Administrator cancellation requires a rationale of 10–1000 characters.');
+            }
             $nowSec = $this->nowSeconds();
             if (!class_exists('SpecificQuoteAccountabilityService', false)) {
                 require_once __DIR__ . '/SpecificQuoteAccountabilityService.php';
@@ -534,12 +551,16 @@ final class SpecificQuoteTravelService {
                 ->execute([$uid, 'Booking cancelled before departure: ' . mb_substr($reason, 0, 450), $bookingId]);
             $this->p->prepare("UPDATE booking_quotations SET status='withdrawn', decided_at=NOW(), decision_reason=? WHERE booking_id=? AND status='offered'")
                 ->execute(['Booking cancelled before departure: ' . mb_substr($reason, 0, 450), $bookingId]);
-            $upd = $this->p->prepare("UPDATE bookings SET status='cancelled', cancelled_by=?, updated_at=NOW() WHERE id=? AND status='accepted' AND travel_started_at IS NULL");
+            $upd = $this->p->prepare("UPDATE bookings SET status='cancelled', cancelled_by=?, updated_at=NOW() WHERE id=? AND status='accepted' AND travel_started_at IS NULL AND travel_started_at_ms IS NULL");
             $upd->execute([$role, $bookingId]);
             if ($upd->rowCount() !== 1) {
                 throw new DomainException('Booking could not be cancelled; refresh and check status.', 409);
             }
             $this->history($b, $uid, $role, 'cancelled', ($isLate ? 'Late pre-departure cancellation: ' : 'Early pre-departure cancellation: ') . $reason);
+            if ($role === 'admin') {
+                recordAdminAudit($this->p, $uid, 'booking.cancelled', 'booking', $bookingId, $reason,
+                    ['status' => 'accepted'], ['status' => 'cancelled']);
+            }
             $counterparty = $role === 'worker' ? (int)$b['customer_id'] : (int)$b['worker_id'];
             $this->notify($counterparty, 'Booking Cancelled Before Departure', "Booking #{$bookingId} was cancelled before departure: {$reason}", "quote-pre-cancel:{$bookingId}:{$counterparty}");
             if ($isLate) {
@@ -680,14 +701,23 @@ final class SpecificQuoteTravelService {
             $b = $this->lockBooking($bookingId, 'worker', $uid);
             $auth = $this->arrivalAuthorization($bookingId, $b);
             if ($auth['worker_arrival_confirmed_at'] !== null) return $auth['arrival_verified_at'] === null ? 'accepted' : 'arrived';
+            $customerPreconfirmed = $auth['customer_arrival_confirmed_at'] !== null;
+            if ($customerPreconfirmed) $method = 'gps';
             $evidence = null;
             $q = $this->p->prepare('SELECT worker_id,booking_id,lat,lng,accuracy_m,fix_timestamp_ms,UNIX_TIMESTAMP(updated_at) AS received_at_seconds FROM worker_locations WHERE worker_id=? FOR UPDATE');
             $q->execute([$uid]);
             $fix = $q->fetch(PDO::FETCH_ASSOC) ?: null;
+            $gpsFailureReason = null;
             try {
                 $evidence = ArrivalPolicy::gpsEvidence($b, $fix, ($this->nowMs)(), ArrivalPolicy::specificQuoteRadiusMeters());
             } catch (DomainException $gpsError) {
-                if ($method === 'gps') throw $gpsError;
+                if (!$customerPreconfirmed && $method === 'gps') throw $gpsError;
+                $gpsFailureReason = $gpsError->getMessage();
+            }
+            if ($customerPreconfirmed && $evidence === null) {
+                $method = 'manual';
+                $reason = 'Customer-preconfirmed direct worker arrival; worker independently confirmed physical arrival.';
+                $gpsFailure = 'GPS evidence was unavailable or invalid at confirmation: ' . ($gpsFailureReason ?? 'No usable GPS fix was available.');
             }
             if ($method === 'manual') {
                 if ($evidence !== null) throw new DomainException('A valid destination GPS fix is available; use GPS arrival confirmation.', 409);
@@ -701,7 +731,10 @@ final class SpecificQuoteTravelService {
                 $evidence['lat'] ?? null, $evidence['lng'] ?? null, $evidence['accuracy'] ?? null, $evidence['distance'] ?? null,
                 $method === 'gps' ? (int)$fix['fix_timestamp_ms'] : null, (int)$auth['id']]);
             if ($q->rowCount() !== 1) throw new DomainException('Worker arrival confirmation changed; refresh.', 409);
-            $this->history($b, $uid, 'worker', 'accepted', 'Worker independently confirmed arrival by ' . $method . ($method === 'manual' ? ': ' . $reason . ' GPS failure: ' . $gpsFailure : '.'));
+            $historyReason = ($customerPreconfirmed ? 'Customer-preconfirmed direct worker arrival; ' : 'Worker independently confirmed arrival by ')
+                . ($customerPreconfirmed ? 'worker confirmed by ' . $method : $method)
+                . ($method === 'manual' ? ': ' . $reason . ' GPS failure: ' . $gpsFailure : '.');
+            $this->history($b, $uid, 'worker', 'accepted', $historyReason);
             $q = $this->p->prepare('SELECT * FROM booking_travel_authorizations WHERE id=? FOR UPDATE');
             $q->execute([(int)$auth['id']]);
             $updated = $q->fetch(PDO::FETCH_ASSOC);
@@ -1183,6 +1216,46 @@ final class SpecificQuoteTravelService {
             }
             $q->execute([$bookingId]);
             return $q->fetch(PDO::FETCH_ASSOC);
+        });
+    }
+
+    public function resolveCompletionDispute(int $bookingId, string $reason): void {
+        $this->atomic(function () use ($bookingId, $reason): void {
+            if (!self::completionSchemaReady($this->p)) {
+                throw new DomainException('Completion dispute review is unavailable on this schema.', 409);
+            }
+            $u = $this->actor(['admin']);
+            $adminId = (int)$u['id'];
+            $reason = trim($reason);
+            if (mb_strlen($reason) < 10 || mb_strlen($reason) > 1000) {
+                throw new InvalidArgumentException('Provide an administrator review rationale of 10–1000 characters.');
+            }
+            $b = $this->lockBooking($bookingId, 'admin', $adminId);
+            if (($b['status'] ?? '') !== 'in_progress' || empty($b['requires_admin_review'])) {
+                throw new DomainException('This booking has no open administrator completion review.', 409);
+            }
+            $q = $this->p->prepare("SELECT * FROM booking_travel_authorizations
+                WHERE booking_id=? AND status='departed' AND work_started_at IS NOT NULL
+                ORDER BY id DESC LIMIT 1 FOR UPDATE");
+            $q->execute([$bookingId]);
+            $auth = $q->fetch(PDO::FETCH_ASSOC);
+            if (!$auth || ($auth['completion_status'] ?? '') !== 'disputed') {
+                throw new DomainException('This booking has no disputed completion report to review.', 409);
+            }
+            $upd = $this->p->prepare("UPDATE bookings SET requires_admin_review=0,updated_at=NOW()
+                WHERE id=? AND status='in_progress' AND requires_admin_review=1");
+            $upd->execute([$bookingId]);
+            if ($upd->rowCount() !== 1) {
+                throw new DomainException('Completion review state changed; refresh and try again.', 409);
+            }
+            recordAdminAudit($this->p, $adminId, 'booking.completion_dispute_reviewed', 'booking', $bookingId, $reason,
+                ['requires_admin_review' => 1, 'completion_status' => 'disputed'],
+                ['requires_admin_review' => 0, 'completion_status' => 'disputed']);
+            foreach ([(int)$b['customer_id'], (int)$b['worker_id']] as $recipientId) {
+                $this->notify($recipientId, 'Completion Dispute Reviewed',
+                    "Booking #{$bookingId}: An administrator reviewed the completion dispute. The original disputed report remains on record.",
+                    "quote-completion-review:{$bookingId}:{$recipientId}");
+            }
         });
     }
 

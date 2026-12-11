@@ -17,7 +17,7 @@ function world(withLocks=true){
    fetch:async(url,options)=>{uploads.push(JSON.parse(options.body));return{ok:true,status:200,json:async()=>response};}
   });vm.runInContext(source,context);
   const options={workerId:7,bookingId:1,travelSessionMs:111,enabled:true,intervalMs:10000,endpoint:'/api/geofence.php',csrf:'synthetic',statusElement:{textContent:''}};
-  return{options,fixes,uploads,timers,listeners,start:()=>context.window.FixItWorkerLocation.start(options),tick:()=>{const entry=[...timers.entries()].find(([,v])=>v.ms!==15000);if(entry){clock+=entry[1].ms;timers.delete(entry[0]);entry[1].fn();}},fix:()=>fixes.shift()?.ok({timestamp:Date.now(),coords:{latitude:10.67,longitude:122.95,accuracy:10}})};
+  return{options,fixes,uploads,timers,listeners,start:()=>context.window.FixItWorkerLocation.start(options),advance:ms=>{clock+=ms;},tick:()=>{const entry=[...timers.entries()].find(([,v])=>v.ms!==15000);if(entry){clock+=entry[1].ms;timers.delete(entry[0]);entry[1].fn();}},fix:()=>fixes.shift()?.ok({timestamp:Date.now(),coords:{latitude:10.67,longitude:122.95,accuracy:10}})};
  };
 }
 (async()=>{
@@ -36,4 +36,9 @@ function world(withLocks=true){
  const disabled=world()();disabled.options.enabled=false;disabled.start();await flush();assert.equal(disabled.fixes.length,0);
  const presence=world()();presence.options.bookingId=0;presence.options.travelSessionMs=0;const cp=presence.start();await flush();assert.equal(presence.fixes.length,0);assert.equal(presence.uploads.length,0);cp.stop();
  console.log('PASS: inactive and idle presence pages start no GPS; availability does not start location sharing');
+ const refreshWorld=world(),refreshTab=refreshWorld(),refreshControl=refreshTab.start();await flush();refreshTab.fix();await flush();assert.equal(refreshTab.uploads.length,1);
+ await refreshControl.refreshForArrival();assert.equal(refreshTab.fixes.length,0);refreshTab.advance(50000);
+ await new Promise(resolve=>setTimeout(resolve,2));const arrivalRefresh=refreshControl.refreshForArrival();await flush();assert.equal(refreshTab.fixes.length,1);refreshTab.fix();await arrivalRefresh;
+ assert.equal(refreshTab.uploads.length,2);assert.ok(refreshTab.uploads[1].timestamp>refreshTab.uploads[0].timestamp);assert.equal(refreshTab.uploads[1].booking_id,1);refreshControl.stop();
+ console.log('PASS: arrival confirmation captures and uploads a new GPS fix before submission');
 })().catch(error=>{console.error(error.message);process.exitCode=1;});

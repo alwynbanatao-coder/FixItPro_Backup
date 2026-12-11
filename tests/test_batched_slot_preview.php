@@ -87,13 +87,21 @@ $pdo->exec("UPDATE users SET is_verified=0 WHERE id=1");
 $check(!$preview->validateAppointment(1, '2026-11-03 08:00:00', ['category_id'=>1])['valid'],
     'A booking write must recheck current approval.');
 $notice = ['dedupe_key'=>'booking:21:manual_arrival_requested:2', 'type'=>'booking'];
-$check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?id=21', 'Customer arrival notice missed Tracking.');
+$check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?booking_id=21', 'Customer arrival notice missed Tracking.');
 $check(notificationDestination($notice, 'worker') === BASE_URL.'/worker/dashboard.php?booking_id=21#booking-21', 'Worker routing changed.');
 foreach (['accepted', 'travel_started'] as $event) {
     $notice = ['dedupe_key'=>"booking:21:$event:2", 'type'=>'booking'];
-    $check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?id=21', 'Customer acceptance/travel notification missed Tracking.');
+    $check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?booking_id=21', 'Customer acceptance/travel notification missed Tracking.');
     $check(notificationDestination($notice, 'worker') === BASE_URL.'/worker/dashboard.php?booking_id=21#booking-21', 'Worker acceptance/travel routing changed.');
 }
+$notice = ['dedupe_key'=>'booking:21:payment_confirmed:2', 'type'=>'booking'];
+$check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?booking_id=21', 'Customer payment notification missed Tracking.');
+$notice = ['dedupe_key'=>'quote-safety-worker:44:customer', 'message'=>'Booking #21: Worker safety acknowledged.'];
+$check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?booking_id=21', 'Customer safety notification missed Tracking.');
+$notice = ['dedupe_key'=>'5b-settle-prop:17:2', 'message'=>'Booking #21: A cash settlement was proposed.'];
+$check(notificationDestination($notice, 'customer') === BASE_URL.'/customer/tracking.php?booking_id=21', 'Customer settlement notification missed Tracking.');
+$notice = ['dedupe_key'=>'quote-request:21:offered', 'message'=>'Quotation offered for Booking #21.'];
+$check(notificationDestination($notice, 'customer') === BASE_URL.'/quotation_requests.php?booking_id=21', 'Customer quotation notification missed Quotation Details.');
 $specificSuggestions = $validator->suggestAppointments(8, 120, 'specific', null, null, '2026-11-02 10:00:00');
 $check(($specificSuggestions['preferred'][0]['scheduled_at'] ?? null) === '2026-11-02 10:00:00'
     && $specificSuggestions['preferred_unavailable'] === false, 'An available exact request must be presented as preferred.');

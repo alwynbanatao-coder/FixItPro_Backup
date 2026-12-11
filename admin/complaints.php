@@ -160,9 +160,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     elseif ($action === 'dismiss_report') {
         $reportId = (int)($_POST['report_id'] ?? 0);
         if ($reportId > 0) {
+            $repStmt = $pdo->prepare('SELECT reported_by, review_id FROM review_reports WHERE id = ?');
+            $repStmt->execute([$reportId]);
+            $repRow = $repStmt->fetch(PDO::FETCH_ASSOC);
             $pdo->prepare('UPDATE review_reports SET status = "dismissed" WHERE id = ?')->execute([$reportId]);
             recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'review_report.dismissed', 'review_report', $reportId, 'Admin dismissed review dispute report.', ['status' => 'pending'], ['status' => 'dismissed']);
-            flash('success', 'Review report dismissed.');
+            if ($repRow && !empty($repRow['reported_by'])) {
+                $reporterId = (int)$repRow['reported_by'];
+                $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id")
+                    ->execute([$reporterId, 'Review report dismissed', "An administrator reviewed your report (#{$reportId}) and kept the review visible.", "review_report:{$reportId}:dismissed:{$reporterId}"]);
+            }
+            flash('success', 'Review report dismissed and reporter notified.');
         }
         redirect('/admin/complaints.php?' . http_build_query(['tab'=>'reports','status'=>$_GET['status'] ?? 'pending']));
     }
@@ -177,7 +185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         } catch (Throwable $e) {
             flash('error', $e->getMessage());
         }
-        redirect('/admin/complaints.php?tab=accountability');
+        redirect('/admin/accountability.php');
     }
 
     elseif ($action === 'resolve_specific_settlement' && SpecificQuoteSettlementService::schemaReady($pdo)) {
@@ -190,16 +198,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         } catch (Throwable $e) {
             flash('error', $e->getMessage());
         }
-        redirect('/admin/complaints.php?tab=accountability');
+        redirect('/admin/accountability.php');
     }
 
     // 4. Remove / Hide Review from Report
     elseif ($action === 'remove_review') {
         $reportId = (int)($_POST['report_id'] ?? 0);
         if ($reportId > 0) {
-            $stmt = $pdo->prepare('SELECT review_id FROM review_reports WHERE id = ?');
+            $stmt = $pdo->prepare('SELECT review_id, reported_by FROM review_reports WHERE id = ?');
             $stmt->execute([$reportId]);
-            $reviewId = (int)$stmt->fetchColumn();
+            $repMeta = $stmt->fetch(PDO::FETCH_ASSOC);
+            $reviewId = (int)($repMeta['review_id'] ?? 0);
+            $reporterId = (int)($repMeta['reported_by'] ?? 0);
             if ($reviewId > 0) {
                 $pdo->prepare('UPDATE review_reports SET status = "removed" WHERE id = ?')->execute([$reportId]);
                 $pdo->prepare('UPDATE reviews SET is_hidden = 1 WHERE id = ?')->execute([$reviewId]);
@@ -215,8 +225,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                     $newAvg = (float)$pdo->query("SELECT COALESCE(avg_rating, 0.00) FROM worker_profiles WHERE user_id = $workerUserId")->fetchColumn();
                 }
 
+                if ($reporterId > 0) {
+                    $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id")
+                        ->execute([$reporterId, 'Reported review removed', "An administrator upheld your report (#{$reportId}), hid the review, and updated your rating.", "review_report:{$reportId}:removed:{$reporterId}"]);
+                }
+
                 recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'review.removed', 'review', $reviewId, "Admin removed review #{$reviewId} via report #{$reportId}; recalculated worker #{$workerUserId} rating to {$newAvg}.", ['is_hidden' => 0], ['is_hidden' => 1, 'worker_avg_rating' => $newAvg]);
-                flash('success', 'Review removed and hidden from public display. Worker rating recalculated.');
+                flash('success', 'Review removed and hidden from public display. Worker rating recalculated and reporter notified.');
             }
         }
         redirect('/admin/complaints.php?' . http_build_query(['tab'=>'reports','status'=>$_GET['status'] ?? 'pending']));
@@ -592,7 +607,7 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
   </div>
   <?php endif; ?>
   <?php if ($editing['against_role'] === 'customer' && !empty($editing['against_restricted_until']) && strtotime($editing['against_restricted_until']) > time()): ?>
-  <div style="margin-bottom:1rem;background:rgba(239,68,68,0.1);padding:0.75rem;border-radius:var(--radius-sm);border:1px solid #EF4444;display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+  <div style="margin-bottom:1rem;background:rgba(239,68,68,0.1);padding:0.75rem;border-radius:var(--radius-sm);border:1px solid var(--color-danger);display:flex;align-items:center;justify-content:space-between;gap:1rem;">
     <span class="admin-status-danger" style="font-weight:600;font-size:0.875rem;display:inline-flex;align-items:center;gap:6px;">
       <?= svgIcon('alert', 16) ?> Customer booking privileges suspended until <?= date('M d, Y, g:i A', strtotime($editing['against_restricted_until'])) ?> due to multiple upheld dispute reports.
     </span>
