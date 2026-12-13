@@ -467,7 +467,7 @@ window.FixItDiscoveryMount = function () {
         if (clearBtn) clearBtn.hidden = meta.length === 0;
     }
 
-    function renderState(message, actionLabel, actionHandler) {
+    function renderState(message, actionLabel, actionHandler, alternatives = []) {
         const state = document.createElement('div');
         state.className = 'discovery-result-state';
         const p = document.createElement('p');
@@ -482,6 +482,30 @@ window.FixItDiscoveryMount = function () {
             btn.addEventListener('click', actionHandler);
             state.appendChild(btn);
         }
+        alternatives.forEach((alternative, index) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'btn btn-outline btn-sm';
+            const first = alternative.sessions?.[0];
+            const dateLabel = first ? formatCalendarDate(first.work_date) : 'Suggested schedule';
+            button.textContent = `Try schedule ${index + 1}: ${dateLabel} (+${alternative.available_workers} available)`;
+            button.addEventListener('click', () => {
+                const modeField = document.getElementById('step2SchedulingMode');
+                if (modeField) modeField.value = 'multi_day';
+                syncSchedulingMode();
+                setMultiDayDates(alternative.sessions.map(session => session.work_date), 'Suggested schedule loaded. Review the shifts and apply it to find available workers.');
+                const rowsByDate = new Map(multiDayRows().map(row => [row.querySelector('[data-session-date]')?.value || '', row]));
+                alternative.sessions.forEach(session => {
+                    const row = rowsByDate.get(session.work_date);
+                    const [start, end] = row?.querySelectorAll('select') || [];
+                    if (start) start.value = session.start_time.slice(0, 5);
+                    if (end) end.value = session.end_time.slice(0, 5);
+                });
+                refreshMultiDayRows(false);
+                document.getElementById('schedulePickerTrigger')?.click();
+            });
+            state.appendChild(button);
+        });
         results.replaceChildren(state);
     }
 
@@ -1349,6 +1373,15 @@ window.FixItDiscoveryMount = function () {
         updateSchedulePickerSummary();
         updateStep2ScheduleContext();
         closeSchedulePicker(true);
+        if (mode === 'multi_day' && currentStep >= 2 && selectedServiceIds().length) {
+            selectedWorker = null;
+            step2Eligible = false;
+            const workerIdField = document.getElementById('guidedWorkerId');
+            if (workerIdField) workerIdField.value = '';
+            if (nextWorkerAction) nextWorkerAction.disabled = true;
+            if (workerBanner) workerBanner.hidden = true;
+            runDiscovery();
+        }
     }
 
     function syncSchedulingMode(clearSelection = false) {
@@ -2297,6 +2330,12 @@ window.FixItDiscoveryMount = function () {
             const workers = Array.isArray(data.workers)
                 ? data.workers.filter(worker => worker.is_available || worker.accepts_advance_booking)
                 : [];
+            if (mode === 'multi_day' && workers.length === 0) {
+                renderState('No workers can cover every selected shift. Try one of these nearby schedules, or edit your dates and times.', null, null, data.alternatives || []);
+                renderWorkerMarkers([]);
+                goToStep(2);
+                return;
+            }
             renderWorkerCards(workers);
             renderWorkerMarkers(workers);
             goToStep(2);

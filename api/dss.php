@@ -212,6 +212,26 @@ $stmt = $pdo->prepare($sql);
 $stmt->execute($params);
 $workers = $stmt->fetchAll();
 
+$multiDaySessions = [];
+$multiDayAlternatives = [];
+if (($_GET['scheduling_mode'] ?? '') === 'multi_day') {
+    $rawSessions = $_GET['sessions'] ?? '';
+    if (!is_string($rawSessions) || strlen($rawSessions) > 32768) {
+        http_response_code(422);
+        echo json_encode(['workers'=>[], 'count'=>0, 'error'=>'Provide a valid multi-day schedule.']);
+        exit;
+    }
+    try {
+        $decodedSessions = json_decode($rawSessions, true, 16, JSON_THROW_ON_ERROR);
+        if (!is_array($decodedSessions)) throw new InvalidArgumentException('Choose between 2 and 7 work dates.');
+        $multiDaySessions = AppointmentValidator::normalizeMultiDaySessions($decodedSessions);
+    } catch (Throwable $e) {
+        http_response_code(422);
+        echo json_encode(['workers'=>[], 'count'=>0, 'error'=>$e->getMessage()]);
+        exit;
+    }
+}
+
 // Resolve each service independently before choosing a worker's displayed rate.
 // A stored eligible status can become invalid when a credential expires.
 $eligibleServicesByProfile = [];
@@ -291,6 +311,41 @@ if ($workers) {
             $eligibleWorkers[] = $worker;
         }
         $workers = $eligibleWorkers;
+    }
+}
+
+if ($multiDaySessions) {
+    $validator = new AppointmentValidator($pdo);
+    $workersBeforeSchedule = $workers;
+    $workers = array_values(array_filter($workers, static function(array $worker) use ($validator, $multiDaySessions, $lat, $lng): bool {
+        return $validator->validateMultiDaySessions((int)$worker['id'], $multiDaySessions, [
+            'lat'=>$lat, 'lng'=>$lng,
+        ])['valid'];
+    }));
+
+    if (!$workers) {
+        foreach ([0, -1, 1] as $shiftMinutes) {
+            for ($dayOffset = 1; $dayOffset <= 7 && count($multiDayAlternatives) < 3; $dayOffset++) {
+                $candidate = [];
+                foreach ($multiDaySessions as $session) {
+                    $date = new DateTimeImmutable($session['work_date'], new DateTimeZone('Asia/Manila'));
+                    $date = $date->modify('+' . $dayOffset . ' days');
+                    $start = new DateTimeImmutable($session['work_date'] . ' ' . $session['start_time'], new DateTimeZone('Asia/Manila'));
+                    $end = new DateTimeImmutable($session['work_date'] . ' ' . $session['end_time'], new DateTimeZone('Asia/Manila'));
+                    if ($shiftMinutes !== 0) {
+                        $start = $start->modify(($shiftMinutes > 0 ? '+' : '') . $shiftMinutes . ' minutes');
+                        $end = $end->modify(($shiftMinutes > 0 ? '+' : '') . $shiftMinutes . ' minutes');
+                    }
+                    if ($start->format('Y-m-d') !== $session['work_date'] || $end->format('Y-m-d') !== $session['work_date']) continue 2;
+                    $candidate[] = ['work_date'=>$date->format('Y-m-d'), 'start_time'=>$start->format('H:i:s'), 'end_time'=>$end->format('H:i:s')];
+                }
+                $availableCount = 0;
+                foreach ($workersBeforeSchedule ?? [] as $worker) {
+                    if ($validator->validateMultiDaySessions((int)$worker['id'], $candidate, ['lat'=>$lat,'lng'=>$lng])['valid']) $availableCount++;
+                }
+                if ($availableCount > 0) $multiDayAlternatives[] = ['sessions'=>$candidate, 'available_workers'=>$availableCount];
+            }
+        }
     }
 }
 
@@ -703,6 +758,7 @@ if (ob_get_length()) {
 echo json_encode([
     'workers'              => $result,
     'count'                => count($result),
+    'alternatives'         => $multiDayAlternatives,
     'lat'                  => $lat,
     'lng'                  => $lng,
     'service_area'         => BACOLOD_SERVICE_AREA_NAME,
