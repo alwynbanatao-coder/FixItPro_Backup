@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/BookingPricing.php';
+require_once __DIR__ . '/../booking_schedule.php';
 /**
  * FixItPro — Shared Appointment & Scheduling Validator
  *
@@ -21,6 +22,8 @@ class AppointmentValidator {
         '16:00', '16:30', '17:00', '17:30', '18:00', '18:30', '19:00', '19:30',
         '20:00', '20:30', '21:00', '21:30', '22:00', '22:30', '23:00', '23:30'
     ];
+    public const MULTIDAY_MIN_DAYS = 2;
+    public const MULTIDAY_MAX_DAYS = 7;
 
     private PDO $pdo;
     private Closure $clock;
@@ -190,7 +193,7 @@ class AppointmentValidator {
         $preview = clone $this;
         $dates = array_values(array_unique($dates));
         $preview->slotData = $data = ['workers'=>[], 'dates'=>array_fill_keys($dates, true),
-            'categories'=>$categoryByWorker, 'blackouts'=>[], 'exceptions'=>[], 'schedules'=>[], 'services'=>[], 'bookings'=>[]];
+            'categories'=>$categoryByWorker, 'blackouts'=>[], 'exceptions'=>[], 'schedules'=>[], 'services'=>[], 'bookings'=>[], 'sessions'=>[]];
         if (!$categoryByWorker || !$dates) return $preview;
         $marks = static fn(array $ids): string => implode(',', array_fill(0, count($ids), '?'));
         $weekdays = array_values(array_unique(array_map(static fn(string $date): int => (int)date('w', strtotime($date)), $dates)));
@@ -236,6 +239,27 @@ class AppointmentValidator {
                 $stmt->execute(array_merge([date('Y-m-d H:i:s', $first - 86400), date('Y-m-d H:i:s', $last + 86400)], $ids));
                 foreach ($stmt->fetchAll() as $row) $data['bookings'][$date][$row['worker_id']][] = $row;
             }
+            $sessionSchema = bookingScheduleSchema($this->pdo)['booking_work_sessions'];
+            if (isset($sessionSchema['worker_id'], $sessionSchema['booking_id'], $sessionSchema['work_date'],
+                $sessionSchema['start_time'], $sessionSchema['end_time'], $sessionSchema['status'])) {
+                $firstDate = date('Y-m-d', strtotime(min($dates) . ' -1 day'));
+                $lastDate = date('Y-m-d', strtotime(max($dates) . ' +1 day'));
+                $sessionQuery = $this->pdo->prepare("
+                    SELECT session.booking_id,session.worker_id,session.work_date,session.start_time,session.end_time,
+                           booking.status AS booking_status,booking.created_at,booking.scheduled_at,
+                           booking.pending_expires_at,booking.travel_buffer_minutes
+                    FROM booking_work_sessions AS session
+                    JOIN bookings AS booking ON booking.id=session.booking_id
+                    WHERE session.worker_id IN ($in)
+                      AND session.work_date BETWEEN ? AND ?
+                      AND session.status IN ('pending','accepted','in_progress')
+                      AND booking.status IN ('quotation_pending','pending','accepted','arrived','in_progress','reschedule_requested','overdue')
+                ");
+                $sessionQuery->execute(array_merge($ids, [$firstDate, $lastDate]));
+                foreach ($sessionQuery->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                    $data['sessions'][(int)$row['worker_id']][] = $row;
+                }
+            }
         }
         $preview->slotData = $data;
         return $preview;
@@ -246,6 +270,97 @@ class AppointmentValidator {
      */
     public static function isStandardSlot(string $timeStr): bool {
         return preg_match('/^(?:[01][0-9]|2[0-3]):(?:00|30)(?::00)?$/D', $timeStr) === 1;
+    }
+
+    public static function normalizeMultiDaySessions(array $rawSessions, ?int $now = null): array {
+        $count = count($rawSessions);
+        if ($count < self::MULTIDAY_MIN_DAYS || $count > self::MULTIDAY_MAX_DAYS) {
+            throw new InvalidArgumentException('Choose between 2 and 7 work dates.');
+        }
+
+        $zone = new DateTimeZone('Asia/Manila');
+        $today = (new DateTimeImmutable('@' . ($now ?? time())))->setTimezone($zone)->format('Y-m-d');
+        $byDate = [];
+        foreach ($rawSessions as $rawSession) {
+            if (!is_array($rawSession)
+                || !is_string($rawSession['work_date'] ?? null)
+                || !is_string($rawSession['start_time'] ?? null)
+                || !is_string($rawSession['end_time'] ?? null)) {
+                throw new InvalidArgumentException('Each work date needs a date, start time, and end time.');
+            }
+            $dateText = $rawSession['work_date'];
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d', $dateText, $zone);
+            $dateErrors = DateTimeImmutable::getLastErrors();
+            if (!$date || ($dateErrors !== false && ($dateErrors['warning_count'] || $dateErrors['error_count']))
+                || $date->format('Y-m-d') !== $dateText || $dateText <= $today) {
+                throw new InvalidArgumentException('Choose a valid future date for every work session.');
+            }
+            if (isset($byDate[$dateText])) {
+                throw new InvalidArgumentException('Choose each work date only once.');
+            }
+
+            $startText = $rawSession['start_time'];
+            $endText = $rawSession['end_time'];
+            if (!self::isStandardSlot($startText) || !self::isStandardSlot($endText)) {
+                throw new InvalidArgumentException('Session start and end times must align to a 30-minute boundary.');
+            }
+            $start = DateTimeImmutable::createFromFormat('!H:i:s', strlen($startText) === 5 ? $startText . ':00' : $startText, $zone);
+            $end = DateTimeImmutable::createFromFormat('!H:i:s', strlen($endText) === 5 ? $endText . ':00' : $endText, $zone);
+            if (!$start || !$end || $start->format('s') !== '00' || $end->format('s') !== '00') {
+                throw new InvalidArgumentException('Enter valid 30-minute start and end times.');
+            }
+            $startTime = $start->format('H:i:s');
+            $endTime = $end->format('H:i:s');
+            $durationMinutes = (int)((strtotime($dateText . ' ' . $endTime) - strtotime($dateText . ' ' . $startTime)) / 60);
+            if ($durationMinutes < 60 || $durationMinutes > 720) {
+                throw new InvalidArgumentException('Each work day must be between 1 and 12 hours.');
+            }
+            $byDate[$dateText] = [
+                'work_date' => $dateText,
+                'start_time' => $startTime,
+                'end_time' => $endTime,
+                'duration_minutes' => $durationMinutes,
+            ];
+        }
+
+        ksort($byDate, SORT_STRING);
+        $sessions = array_values($byDate);
+        foreach ($sessions as $index => &$session) {
+            $session['session_number'] = $index + 1;
+        }
+        unset($session);
+        return $sessions;
+    }
+
+    public function validateMultiDaySessions(int $workerUserId, array $rawSessions, array $options = []): array {
+        $sessions = self::normalizeMultiDaySessions($rawSessions, ($this->clock)());
+        $conflicts = [];
+        foreach ($sessions as $session) {
+            $scheduledAt = $session['work_date'] . ' ' . $session['start_time'];
+            $validation = $this->validateAppointment($workerUserId, $scheduledAt, array_merge($options, [
+                'duration_minutes' => $session['duration_minutes'],
+                'allow_extended_duration' => true,
+            ]));
+            if (!$validation['valid']) {
+                $conflicts[] = [
+                    'session_number' => $session['session_number'],
+                    'work_date' => $session['work_date'],
+                    'start_time' => $session['start_time'],
+                    'end_time' => $session['end_time'],
+                    'reason' => $validation['reason'],
+                ];
+            }
+        }
+        $totalMinutes = array_sum(array_column($sessions, 'duration_minutes'));
+        return [
+            'valid' => $conflicts === [],
+            'total_days' => count($sessions),
+            'total_minutes' => $totalMinutes,
+            'total_hours' => $totalMinutes / 60,
+            'sessions' => $sessions,
+            'conflicts' => $conflicts,
+            'error' => $conflicts[0]['reason'] ?? '',
+        ];
     }
 
     /** Broad preferred-time range from configured working periods, before a Worker is chosen. */
@@ -388,7 +503,8 @@ class AppointmentValidator {
         $accepting = ($options['context'] ?? 'creation') === 'acceptance';
         try {
             if (array_key_exists('duration_minutes', $options)) {
-                $durationMinutes = validatedInteger($options['duration_minutes'], 'Estimated duration', 1, 480);
+                $maximumDuration = !empty($options['allow_extended_duration']) ? 720 : 480;
+                $durationMinutes = validatedInteger($options['duration_minutes'], 'Estimated duration', 1, $maximumDuration);
             } else {
                 $durationHours = array_key_exists('estimated_duration_hours', $options)
                     ? BookingPricing::estimatedDuration($options['estimated_duration_hours']) : 2;
@@ -465,10 +581,13 @@ class AppointmentValidator {
         }
 
         // 6. Blackout Dates
+        $lockScheduleRows = !empty($options['for_update'])
+            && $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'sqlite';
         if ($usePreview) {
             $blackout = isset($this->slotData['blackouts'][$profileId][$dateStr]);
         } else {
-            $blackoutStmt = $this->pdo->prepare('SELECT 1 FROM worker_unavailable_dates WHERE worker_id = ? AND unavailable_date = ? LIMIT 1');
+            $blackoutStmt = $this->pdo->prepare('SELECT 1 FROM worker_unavailable_dates WHERE worker_id = ? AND unavailable_date = ? LIMIT 1'
+                . ($lockScheduleRows ? ' FOR UPDATE' : ''));
             $blackoutStmt->execute([$profileId, $dateStr]);
             $blackout = $blackoutStmt->fetchColumn();
         }
@@ -487,7 +606,8 @@ class AppointmentValidator {
                 }
             } else {
                 $exceptionStmt = $this->pdo->prepare('SELECT 1 FROM worker_schedule_exceptions
-                    WHERE worker_id=? AND unavailable_from < ? AND unavailable_until > ? LIMIT 1');
+                    WHERE worker_id=? AND unavailable_from < ? AND unavailable_until > ? LIMIT 1'
+                    . ($lockScheduleRows ? ' FOR UPDATE' : ''));
                 $exceptionStmt->execute([$profileId, date('Y-m-d H:i:s', $appointmentEnd), $scheduledAt]);
                 if ($exceptionStmt->fetchColumn()) {
                     return ['valid'=>false, 'reason'=>'Worker is unavailable during part of this appointment.'];
@@ -500,7 +620,8 @@ class AppointmentValidator {
         if ($usePreview) {
             $scheduleRow = $this->slotData['schedules'][$profileId][$weekday] ?? null;
         } else {
-            $schedStmt = $this->pdo->prepare('SELECT is_working, start_time, end_time FROM worker_schedule WHERE worker_id = ? AND weekday = ? LIMIT 1');
+            $schedStmt = $this->pdo->prepare('SELECT is_working, start_time, end_time FROM worker_schedule WHERE worker_id = ? AND weekday = ? LIMIT 1'
+                . ($lockScheduleRows ? ' FOR UPDATE' : ''));
             $schedStmt->execute([$profileId, $weekday]);
             $scheduleRow = $schedStmt->fetch();
         }
@@ -556,6 +677,60 @@ class AppointmentValidator {
         $requestedBufferMinutes = array_key_exists('travel_buffer_minutes', $options) && $options['travel_buffer_minutes'] !== null
             ? max(0, (int)$options['travel_buffer_minutes'])
             : BookingPricing::travelBufferMinutes();
+
+        $activeSessions = [];
+        $sessionSchema = bookingScheduleSchema($this->pdo)['booking_work_sessions'];
+        if (isset($sessionSchema['worker_id'], $sessionSchema['booking_id'], $sessionSchema['work_date'],
+            $sessionSchema['start_time'], $sessionSchema['end_time'], $sessionSchema['status'])) {
+            if ($usePreview) {
+                $activeSessions = $this->slotData['sessions'][$workerUserId] ?? [];
+            } else {
+                $sessionStart = date('Y-m-d', $scheduledTs - 86400);
+                $sessionEnd = date('Y-m-d', $scheduledTs + 86400);
+                $sessionSql = "
+                    SELECT session.booking_id,session.worker_id,session.work_date,session.start_time,session.end_time,
+                           booking.status AS booking_status,booking.created_at,booking.scheduled_at,
+                           booking.pending_expires_at,booking.travel_buffer_minutes
+                    FROM booking_work_sessions AS session
+                    JOIN bookings AS booking ON booking.id=session.booking_id
+                    WHERE session.worker_id=?
+                      AND session.work_date BETWEEN ? AND ?
+                      AND session.status IN ('pending','accepted','in_progress')
+                      AND booking.status IN ('quotation_pending','pending','accepted','arrived','in_progress','reschedule_requested','overdue')
+                ";
+                $sessionParams = [$workerUserId, $sessionStart, $sessionEnd];
+                if ($excludeBookingId > 0) {
+                    $sessionSql .= ' AND booking.id<>?';
+                    $sessionParams[] = $excludeBookingId;
+                }
+                if (!empty($options['for_update']) && (self::schedulingGuardEnabled($this->pdo) || !empty($options['lock_active']))
+                    && $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'sqlite') {
+                    $sessionSql .= ' FOR UPDATE';
+                }
+                $sessionQuery = $this->pdo->prepare($sessionSql);
+                $sessionQuery->execute($sessionParams);
+                $activeSessions = $sessionQuery->fetchAll(PDO::FETCH_ASSOC);
+            }
+        }
+
+        foreach ($activeSessions as $session) {
+            if ((int)($session['booking_id'] ?? 0) === $excludeBookingId && $excludeBookingId > 0) continue;
+            $sessionBookingStatus = (string)($session['booking_status'] ?? '');
+            if ($sessionBookingStatus === 'pending' && self::multipleOffersEnabled($this->pdo)) continue;
+            if (in_array($sessionBookingStatus, ['pending', 'quotation_pending'], true)
+                && self::isPendingRequestExpired($session, $now)) continue;
+            $sessionStart = strtotime((string)$session['work_date'] . ' ' . (string)$session['start_time']);
+            $sessionEnd = strtotime((string)$session['work_date'] . ' ' . (string)$session['end_time']);
+            if ($sessionStart === false || $sessionEnd === false || $sessionEnd <= $sessionStart) continue;
+            $sessionBuffer = max($requestedBufferMinutes, BookingPricing::travelBufferMinutes($session)) * 60;
+            if (($scheduledTs < ($sessionEnd + $sessionBuffer))
+                && ($sessionStart < ($appointmentEndTs + $sessionBuffer))) {
+                return [
+                    'valid' => false,
+                    'reason' => 'Worker has a conflicting multi-day session or travel buffer on this date.',
+                ];
+            }
+        }
 
         // Query active bookings for worker within +/- 24 hours of scheduled date
         $windowStart = date('Y-m-d H:i:s', $scheduledTs - 86400);

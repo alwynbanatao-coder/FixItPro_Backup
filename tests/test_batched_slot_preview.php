@@ -28,6 +28,8 @@ $pdo->exec("
     CREATE TABLE bookings(id INTEGER, worker_id INTEGER, scheduled_at TEXT, status, created_at, updated_at,
         pending_expires_at, estimated_duration_hours, travel_buffer_minutes, accepted_quotation_id);
     CREATE TABLE booking_quotations(id INTEGER, estimated_duration_minutes INTEGER);
+    CREATE TABLE booking_work_sessions(booking_id INTEGER, worker_id INTEGER, session_number INTEGER,
+        work_date TEXT, start_time TEXT, end_time TEXT, status TEXT);
     INSERT INTO categories VALUES (1,'Plumbing',1),(2,'Inactive service',0);
 ");
 $categories = [];
@@ -50,8 +52,12 @@ $pdo->exec("
     INSERT INTO bookings VALUES
         (1,8,'2026-11-03 08:00:00','accepted','2026-11-01',NULL,NULL,2,NULL,NULL),
         (2,9,'2026-11-03 08:00:00','pending','2026-11-01',NULL,'2026-11-02 05:00:00',2,NULL,NULL),
-        (3,10,'2026-11-03 08:00:00','pending','2026-11-02',NULL,'2026-11-02 09:00:00',2,NULL,NULL);
+        (3,10,'2026-11-03 08:00:00','pending','2026-11-02 05:00:00',NULL,'2026-11-02 09:00:00',2,NULL,NULL),
+        (4,8,'2026-11-03 08:00:00','accepted','2026-11-01',NULL,NULL,2,NULL,NULL);
+    INSERT INTO booking_work_sessions VALUES
+        (4,8,2,'2026-11-03','11:00:00','13:00:00','accepted');
 ");
+$pdo->exec("INSERT INTO worker_schedule VALUES (1008,3,1,'08:00:00','20:00:00')");
 $validator = new AppointmentValidator($pdo, fn() => strtotime('2026-11-02 06:00:00'));
 $dates = ['2026-11-02', '2026-11-03'];
 $check = static function(bool $ok, string $message): void {
@@ -117,3 +123,14 @@ $check($nextAt !== '' && $validator->validateAppointment(8, $nextAt, ['duration_
     'Next-available suggestions must pass appointment validation.');
 echo "PASS: specific, preferred-period, and next-available suggestions.\n";
 echo "PASS: identical slot decisions, fresh write checks, and arrival routing.\n";
+$multiDayPreview = $validator->forSlotPreview([8 => null], ['2026-11-03', '2026-11-04']);
+$multiDayCheck = $multiDayPreview->validateMultiDaySessions(8, [
+    ['work_date'=>'2026-11-04','start_time'=>'10:00','end_time'=>'11:00'],
+    ['work_date'=>'2026-11-03','start_time'=>'12:00','end_time'=>'13:00'],
+], ['for_slot_view'=>true]);
+$check(!$multiDayCheck['valid'] && $multiDayCheck['total_days'] === 2
+    && $multiDayCheck['total_minutes'] === 120
+    && $multiDayCheck['sessions'][0]['work_date'] === '2026-11-03'
+    && ($multiDayCheck['conflicts'][0]['work_date'] ?? null) === '2026-11-03',
+    'Multi-day validation must sort dates, total daily durations, and reject active session overlaps.');
+echo "PASS: multi-day session validation and batched active-session conflicts.\n";

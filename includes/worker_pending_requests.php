@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/classes/AppointmentValidator.php';
 require_once __DIR__ . '/classes/BookingCancellation.php';
+require_once __DIR__ . '/booking_schedule.php';
 
 /** Shared, read-only queue. Filter eligibility before ordering; never limit before filtering. */
 function getWorkerPendingRequests(PDO $pdo, int $workerId): array {
@@ -33,7 +34,7 @@ function getWorkerPendingRequests(PDO $pdo, int $workerId): array {
     return $requests;
 }
 
-function dispatchRequestData(array $booking, ?int $now = null): array {
+function dispatchRequestData(array $booking, ?int $now = null, array $scheduleData = []): array {
     $now = $now ?? time();
     $deadline = AppointmentValidator::pendingRequestDeadline($booking);
     return [
@@ -50,6 +51,7 @@ function dispatchRequestData(array $booking, ?int $now = null): array {
         'estimated_fee'=>isset($booking['estimated_labor_cost']) ? (float)$booking['estimated_labor_cost']
             : (isset($booking['total_price']) ? (float)$booking['total_price'] : null),
         'estimated_duration_hours'=>$booking['estimated_duration_hours'],
+        'schedule_breakdown_html'=>renderBookingMultiDaySchedule($booking, $scheduleData),
         'policy_ack_version'=>empty($booking['policy_ack_required']) ? null : $booking['cancellation_policy_version'],
         'expires_at'=>$deadline === null ? null : date(DATE_ATOM, $deadline),
         'remaining_seconds'=>max(0, ($deadline ?? $now)-$now),
@@ -66,7 +68,7 @@ function workerOfferDistance(array $booking): ?float {
     return round(AppointmentValidator::haversine($values[0],$values[1],$values[2],$values[3]), 1);
 }
 
-function renderWorkerRequestList(array $pendingBookings): string {
+function renderWorkerRequestList(array $pendingBookings, array $scheduleDataById = []): string {
     ob_start();
     require __DIR__ . '/worker_request_list.php';
     return ob_get_clean();

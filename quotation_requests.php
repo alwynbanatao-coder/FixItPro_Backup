@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__.'/includes/auth.php';
+require_once __DIR__.'/includes/booking_schedule.php';
 requireLogin();require_once __DIR__.'/includes/classes/QuotationRequestService.php';require_once __DIR__.'/includes/classes/BookingCancellation.php';require_once __DIR__.'/includes/classes/SpecificQuoteTravelService.php';
 $pdo=getDB();$requestsEnabled=QuotationRequestService::enabled($pdo);
 $actor=getCurrentUser();$role=$actor['role'];if(!in_array($role,['customer','worker','admin'],true)){http_response_code(403);exit;}
@@ -46,6 +47,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
     }catch(DomainException|InvalidArgumentException $e){$error=$e->getMessage();}catch(Throwable $e){$error='The request could not be saved. Refresh and try again.';}
 }
 $detail=null;if($bid){try{$detail=$service->view($bid,!$requestsEnabled);}catch(DomainException $e){http_response_code(403);exit('Request unavailable.');}}
+$detailScheduleData=$detail?fetchBookingSessionSchedules($pdo,[$bid]):[];
 $workerCancellationPolicy=null;
 $workerCancellationPolicyUnavailable=false;
 $workerCancellationAgreementRequired=false;
@@ -533,6 +535,18 @@ if ($dStatus === 'quotation_pending') {
 </div>
 <?php endif ?>
 <p style="margin:0 0 .75rem;color:var(--text-secondary);"><?= $detail['reservation_confirmed_at'] ? 'Confirmed appointment' : 'Selected request time (not reserved)' ?>: <strong><?= e($displayQuoteDate($detail['scheduled_at'])) ?></strong> · <?= e($detail['address']) ?></p>
+<?php
+$scheduleBooking=$detail;
+$bookingSchedule=$detailScheduleData[(int)$detail['id']]??['total_days'=>(int)($detail['total_days']??0),'total_minutes'=>(int)($detail['total_minutes']??0),'sessions'=>[]];
+if($role==='worker'&&(int)($detail['total_days']??0)>1):
+  $workerQuoteDays=(int)$detail['total_days'];
+  $workerQuoteMinutes=(int)($bookingSchedule['total_minutes']??$detail['total_minutes']??0);
+?>
+<p class="worker-multiday-quote-context"><?= $workerQuoteDays ?> Days • <?= number_format($workerQuoteMinutes/60,1) ?> Total Hours</p>
+<?php
+endif;
+include __DIR__.'/includes/partials/multiday_schedule.php';
+?>
 <?php if(!empty($detail['scheduling_preference'])):
   $schedulePreference=$detail['scheduling_preference'];
   $scheduleMode=(string)$schedulePreference['scheduling_mode'];
@@ -554,16 +568,34 @@ if ($dStatus === 'quotation_pending') {
 </section>
 <?php
 $quotePriceMeta=[];
-if($role==='worker'){
-  $priceQ=$pdo->prepare('SELECT s.id,s.description AS catalog_description,s.reference_price_lower,s.reference_price_upper,s.reference_price_unit,ws.starting_price FROM service_catalog s LEFT JOIN worker_profiles wp ON wp.user_id=? LEFT JOIN worker_specific_services ws ON ws.worker_id=wp.id AND ws.service_id=s.id');
-  $priceQ->execute([(int)$detail['worker_id']]);
-  foreach($priceQ->fetchAll() as $priceRow)$quotePriceMeta[(int)$priceRow['id']]=$priceRow;
+$quotationCatalogIds=[];
+if($detail){
+  foreach($detail['services']??[] as $requestedService)$quotationCatalogIds[]=(int)$requestedService['service_id'];
+  foreach($detail['quotes']??[] as $historyQuote){
+    foreach($historyQuote['services']??[] as $quotedService)$quotationCatalogIds[]=(int)$quotedService['service_id'];
+    foreach($historyQuote['items']??[] as $quotedItem)$quotationCatalogIds[]=(int)$quotedItem['service_id'];
+  }
+  $quotationCatalogIds=array_values(array_unique(array_filter($quotationCatalogIds,static fn(int $id):bool=>$id>0)));
+}
+if($quotationCatalogIds){
+  $catalogPlaceholders=implode(',',array_fill(0,count($quotationCatalogIds),'?'));
+  $priceQ=$pdo->prepare("SELECT s.id,s.description AS catalog_description,s.reference_price_lower,s.reference_price_upper,s.reference_price_unit,ws.starting_price
+    FROM service_catalog s
+    LEFT JOIN worker_profiles wp ON wp.user_id=?
+    LEFT JOIN worker_specific_services ws ON ws.worker_id=wp.id AND ws.service_id=s.id
+    WHERE s.id IN ({$catalogPlaceholders})");
+  $priceQ->execute(array_merge([(int)($detail['worker_id']??0)],$quotationCatalogIds));
+  foreach($priceQ->fetchAll(PDO::FETCH_ASSOC) as $priceRow)$quotePriceMeta[(int)$priceRow['id']]=$priceRow;
 }
 ?>
 <?php if($requestsEnabled&&$role==='worker'&&$detail['status']==='quotation_pending'): ?>
 <details open class="card worker-quote-editor" id="prepare-quotation" style="padding:1rem;margin-bottom:1rem;"><summary><strong>Send a quote</strong></summary>
 <p><?= $hasOfferedQuote ? 'An active quote is already waiting for the customer. Withdraw it in Quotation History before sending a replacement.' : 'Set a labor price for each service, choose a proposed appointment, then review the total and send it. The time is booked only if the customer accepts.' ?></p>
 <form method="post" id="worker-offer-form"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="offer">
+<?php if((int)($detail['total_days']??0)>1): ?>
+<?php $scheduleBooking=$detail;$bookingSchedule=$detailScheduleData[(int)$detail['id']]??['total_days'=>(int)$detail['total_days'],'total_minutes'=>(int)($detail['total_minutes']??0),'sessions'=>[]];include __DIR__.'/includes/partials/multiday_schedule.php'; ?>
+<p class="multiday-quotation-visits-note">Quote labor per requested service for the complete project. The resulting per-service labor total must cover all scheduled visits; do not apply hourly or daily multipliers.</p>
+<?php endif; ?>
 <?php if($workerCancellationPolicyUnavailable): ?>
 <div class="alert alert-danger" role="alert">The cancellation policy could not be verified. Do not send a quotation; refresh the page or contact support.</div>
 <?php elseif($workerCancellationPolicy): ?>
@@ -591,7 +623,11 @@ if($offerRetry&&is_array($_POST['materials']??null)){
         $postedOfferMaterials[]=$item;
     }
 }
-$postedOfferAt=$offerRetry&&is_string($_POST['proposed_at']??null)?$_POST['proposed_at']:(string)$detail['scheduled_at'];
+$postedMultiDayPlan=$offerRetry&&is_array($_POST['multi_day_plan']??null)?$_POST['multi_day_plan']:[];
+$postedMultiDayMilestones=is_array($postedMultiDayPlan['milestones']??null)?$postedMultiDayPlan['milestones']:[];
+$postedOfferAt=(int)($detail['total_days']??0)>1
+  ? (string)$detail['scheduled_at']
+  : ($offerRetry&&is_string($_POST['proposed_at']??null)?$_POST['proposed_at']:(string)$detail['scheduled_at']);
 $proposedDate='';$proposedTime='';
 if(preg_match('/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}):\d{2}$/',$postedOfferAt,$proposedAtParts)){$proposedDate=$proposedAtParts[1];$proposedTime=$proposedAtParts[2];}
 $offerMinDate=(new DateTimeImmutable('today',new DateTimeZone('Asia/Manila')))->format('Y-m-d');
@@ -638,11 +674,16 @@ if($isJob&&is_numeric($retryQuantity)&&(float)$retryQuantity===floor((float)$ret
 <?php $retryDuration=$offerRetry?(int)($_POST['duration_minutes']??0):0; ?>
 <p>Choose when you can do the work and how long it should take.</p>
 <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:.5rem;"><label>Estimated work time (hours)<input class="form-control" id="offer-duration-hours" type="number" min="1" max="8" step="1" value="<?= $retryDuration>0?max(1,min(8,(int)round($retryDuration/60))):1 ?>" required></label></div><input type="hidden" name="duration_minutes" id="offer-duration-total" value="<?= $retryDuration>0?$retryDuration:60 ?>"><small>Enter between 1 and 8 hours.</small>
+<?php if((int)($detail['total_days']??0)>1): ?>
+<p class="text-muted">The Day 1 start is fixed to the customer's submitted schedule. The quote and acceptance cover every session shown above.</p>
+<input type="hidden" id="offer-proposed-at" name="proposed_at" value="<?= e((string)$detail['scheduled_at']) ?>">
+<?php else: ?>
 <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:.75rem;margin-bottom:.5rem;">
   <label for="offer-proposed-date">Date you propose<input class="form-control" id="offer-proposed-date" type="date" min="<?= e($offerMinDate) ?>" value="<?= e($proposedDate) ?>" required></label>
   <label for="offer-proposed-time">Start time you propose<select class="form-control" id="offer-proposed-time" required><option value="">Choose a time</option><?php foreach(AppointmentValidator::STANDARD_SLOTS as $slot): ?><option value="<?= e($slot) ?>" <?= $proposedTime===$slot?'selected':'' ?>><?= e(date('g:i A',strtotime($slot))) ?></option><?php endforeach ?></select></label>
 </div>
 <input type="hidden" id="offer-proposed-at" name="proposed_at" value="<?= e($postedOfferAt) ?>">
+<?php endif; ?>
 <p class="text-muted">This time is only a proposal. It is booked only after the customer accepts your quote.</p></fieldset>
 <details class="p6-disclosure quotation-form-stage quotation-optional-materials" style="margin-bottom:.75rem;"><summary><span class="quotation-stage-number" aria-hidden="true">3</span><strong>Add materials (optional)</strong></summary>
 <fieldset style="margin:.5rem 0 .75rem;"><legend>Materials to include</legend><p>Add materials only if the job needs them. Set customer-supplied materials to ₱0. Sending a quote does not authorize purchases.</p>
@@ -652,6 +693,30 @@ if($isJob&&is_numeric($retryQuantity)&&(float)$retryQuantity===floor((float)$ret
   <?php endforeach ?>
 </div>
 <div id="material-lines"></div><button type="button" class="btn btn-outline" id="add-material">Add a material</button></fieldset></details>
+<?php if((int)($detail['total_days']??0)>1): ?>
+<fieldset class="quotation-form-stage multiday-quotation-plan-form" style="margin-bottom:.75rem;">
+  <legend>Plan materials and each site visit</legend>
+  <p>These details become part of the quotation. Confirm delivery timing, work for every scheduled day, and how tools or materials will be handled between visits.</p>
+  <label for="multiday-material-staging">Materials staging<select class="form-control" id="multiday-material-staging" name="multi_day_plan[material_staging]" required>
+    <?php foreach(['none'=>'No worker-supplied materials','day1_upfront'=>'Deliver worker-supplied materials on Day 1','phased'=>'Phase delivery across scheduled days'] as $stagingValue=>$stagingLabel): ?>
+    <option value="<?= e($stagingValue) ?>" <?= ($postedMultiDayPlan['material_staging']??'none')===$stagingValue?'selected':'' ?>><?= e($stagingLabel) ?></option>
+    <?php endforeach; ?>
+  </select></label>
+  <label for="multiday-material-note">Staging and delivery note<textarea class="form-control" id="multiday-material-note" name="multi_day_plan[material_note]" rows="3" maxlength="1000" required placeholder="Confirm whether materials are included and how the delivery will be coordinated."><?= e(is_scalar($postedMultiDayPlan['material_note']??null)?(string)$postedMultiDayPlan['material_note']:'') ?></textarea></label>
+  <div class="multiday-milestone-fields">
+    <?php foreach(($detailScheduleData[(int)$detail['id']]['sessions']??[]) as $sessionIndex=>$plannedSession):
+      $milestoneDay=(int)($plannedSession['session_number']??($sessionIndex+1));
+      $milestoneDate=DateTimeImmutable::createFromFormat('!Y-m-d',substr((string)($plannedSession['work_date']??''),0,10),new DateTimeZone('Asia/Manila'));
+      $postedMilestone=$postedMultiDayMilestones[$milestoneDay]??$postedMultiDayMilestones[(string)$milestoneDay]??'';
+    ?>
+    <label for="multiday-milestone-<?= $milestoneDay ?>">Day <?= $milestoneDay ?> milestone<?= $milestoneDate?' · '.$milestoneDate->format('D, M j, Y'):'' ?>
+      <textarea class="form-control" id="multiday-milestone-<?= $milestoneDay ?>" name="multi_day_plan[milestones][<?= $milestoneDay ?>]" rows="3" maxlength="500" required placeholder="Describe the planned work and checkpoint for this day."><?= e(is_scalar($postedMilestone)?(string)$postedMilestone:'') ?></textarea>
+    </label>
+    <?php endforeach; ?>
+  </div>
+  <label for="multiday-storage-note">Between-day tool and material storage<textarea class="form-control" id="multiday-storage-note" name="multi_day_plan[storage_note]" rows="3" maxlength="1000" required placeholder="Describe the agreed secure storage arrangement, or confirm that nothing will be left on site."><?= e(is_scalar($postedMultiDayPlan['storage_note']??null)?(string)$postedMultiDayPlan['storage_note']:'') ?></textarea></label>
+</fieldset>
+<?php endif; ?>
 <h3 class="quotation-review-heading"><span class="quotation-stage-number" aria-hidden="true">4</span><span>Review the total</span></h3>
 <div class="quotation-draft-preview" id="offer-total-preview" role="status" aria-live="polite"><span>Estimated quote total</span><strong id="offer-total-value">Enter labor amounts to preview the total</strong><small>Includes labor and worker-supplied materials. The final amount is checked when you send the quote.</small></div>
 <div class="form-actions-bar is-sticky-mobile"><button class="btn btn-primary" <?= $workerCancellationPolicyUnavailable ? 'disabled' : '' ?>>Send quote to customer</button></div></form></details>
@@ -663,8 +728,9 @@ const durationHours=document.getElementById('offer-duration-hours'),durationTota
 const retryOfferMaterials=<?= json_encode($postedOfferMaterials,JSON_HEX_TAG|JSON_HEX_AMP|JSON_HEX_APOS|JSON_HEX_QUOT|JSON_INVALID_UTF8_SUBSTITUTE) ?>;
 const syncDuration=()=>{const hours=Number(durationHours.value);const valid=Number.isInteger(hours)&&hours>=1&&hours<=8;durationTotal.value=valid?String(hours*60):'';durationHours.setCustomValidity(valid?'':'Choose a duration from 1 to 8 hours.');};
 durationHours.addEventListener('input',syncDuration);offerForm.addEventListener('submit',syncDuration);syncDuration();
-const syncProposedAt=()=>{proposedAtInput.value=proposedDateInput.value&&proposedTimeInput.value?proposedDateInput.value+' '+proposedTimeInput.value+':00':'';};
-proposedDateInput.addEventListener('change',syncProposedAt);proposedTimeInput.addEventListener('change',syncProposedAt);offerForm.addEventListener('submit',syncProposedAt);syncProposedAt();
+const syncProposedAt=()=>{if(proposedDateInput&&proposedTimeInput)proposedAtInput.value=proposedDateInput.value&&proposedTimeInput.value?proposedDateInput.value+' '+proposedTimeInput.value+':00':'';};
+if(proposedDateInput&&proposedTimeInput){proposedDateInput.addEventListener('change',syncProposedAt);proposedTimeInput.addEventListener('change',syncProposedAt);}
+offerForm.addEventListener('submit',syncProposedAt);syncProposedAt();
 document.querySelectorAll('#prepare-quotation [data-hybrid-line]').forEach(row=>{const method=row.querySelector('[data-pricing-method]'),scope=row.querySelector('[data-scope-note]'),scopeHelp=row.querySelector('[data-scope-help]'),label=row.querySelector('[data-amount-label]');const update=()=>{const fixed=row.dataset.job==='1'||method.value==='fixed';scope.required=fixed;label.textContent=(fixed?'Total labor price':'Labor price per '+row.dataset.unit)+' (PHP)';if(scopeHelp)scopeHelp.textContent=fixed?'Required for one total price: describe the included work in at least five words.':'Optional for a per-unit rate.';};if(method)method.addEventListener('change',update);update();});
 document.getElementById('add-material').addEventListener('click',()=>{const i=materialIndex++,row=document.createElement('fieldset'),legend=document.createElement('legend');legend.textContent='Material '+(i+1);row.append(legend);const label=document.createElement('label');label.textContent='Related requested service';const select=document.createElement('select');select.name=`materials[${i}][service_id]`;select.className='form-control';for(const s of requestedServices){const opt=document.createElement('option');opt.value=s.id;opt.textContent=s.name;select.append(opt);}label.append(select);row.append(label);for(const [field,title] of Object.entries({description:'Material description',quantity:'Quantity',unit:'Unit',unit_amount:'Unit amount (PHP)'})){const l=document.createElement('label');l.textContent=title;const input=document.createElement('input');input.className='form-control';input.name=`materials[${i}][${field}]`;input.required=true;l.append(input);row.append(l);}const supply=document.createElement('select');supply.className='form-control';supply.name=`materials[${i}][supplied_by]`;supply.setAttribute('aria-label','Material supplied by');for(const [value,title] of [['worker','Worker supplied'],['customer','Customer supplied (zero charge)']]){const opt=document.createElement('option');opt.value=value;opt.textContent=title;supply.append(opt);}row.append(supply);const remove=document.createElement('button');remove.type='button';remove.textContent='Remove material';remove.className='btn btn-secondary';remove.onclick=()=>row.remove();row.append(remove);document.getElementById('material-lines').append(row);});
 retryOfferMaterials.forEach((material,index)=>{
@@ -731,7 +797,9 @@ foreach($detail['quotes'] as $acceptedQuote)if((int)$acceptedQuote['id']===(int)
 $revRetry = $error !== '' && ($_POST['action'] ?? '') === 'revise_offer';
 $postedQty = $revRetry && is_array($_POST['quantities'] ?? null) ? $_POST['quantities'] : [];
 $postedLabor = $revRetry && is_array($_POST['labor'] ?? null) ? $_POST['labor'] : [];
-$revisionProposedAt = $revRetry && is_string($_POST['proposed_at'] ?? null) ? $_POST['proposed_at'] : (string)$detail['scheduled_at'];
+$revisionProposedAt = (int)($detail['total_days']??0)>1
+    ? (string)$detail['scheduled_at']
+    : ($revRetry && is_string($_POST['proposed_at'] ?? null) ? $_POST['proposed_at'] : (string)$detail['scheduled_at']);
 $revisionDate = '';
 $revisionTime = '';
 if (preg_match('/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}):\d{2}$/', $revisionProposedAt, $revisionAtParts)) {
@@ -778,9 +846,14 @@ foreach($pdo->query("SELECT s.*,c.name category_name FROM service_catalog s JOIN
 <label style="display:block;margin-bottom:.5rem;">Revised duration (minutes; 1–480)<input class="form-control" name="duration_minutes" type="number" min="1" max="480" value="<?= e($revRetry && is_scalar($_POST['duration_minutes']??null) ? (string)$_POST['duration_minutes'] : '') ?>" required></label>
 <?php if (!$isOnSiteVar): ?>
 <fieldset class="quotation-revision-appointment"><legend>Proposed appointment (Philippine time)</legend>
+<?php if((int)($detail['total_days']??0)>1): ?>
+<p>Day 1 and the remaining session times stay as submitted; changing only one appointment would break the multi-day reservation.</p>
+<input type="hidden" id="revision-proposed-at" name="proposed_at" value="<?= e((string)$detail['scheduled_at']) ?>">
+<?php else: ?>
 <label for="revision-proposed-date">Date<input class="form-control" id="revision-proposed-date" type="date" min="<?= e($revisionMinDate) ?>" value="<?= e($revisionDate) ?>" required></label>
 <label for="revision-proposed-time">Start time<select class="form-control" id="revision-proposed-time" required><option value="">Choose a time</option><?php foreach(AppointmentValidator::STANDARD_SLOTS as $slot): ?><option value="<?= e($slot) ?>" <?= $revisionTime===$slot?'selected':'' ?>><?= e(date('g:i A',strtotime($slot))) ?></option><?php endforeach ?></select></label>
 <input type="hidden" id="revision-proposed-at" name="proposed_at" value="<?= e($revisionProposedAt) ?>">
+<?php endif; ?>
 </fieldset>
 <label style="display:block;margin-bottom:.5rem;"><input type="checkbox" name="change_address" value="1"> Also propose a mutually agreed Bacolod address change</label>
 <?php endif; ?>
@@ -889,6 +962,13 @@ if ($requestsEnabled && $detail['status'] === 'in_progress' && SpecificQuoteTrav
       <div><dt><?= $q['effective_status'] === 'accepted' ? 'Original offer deadline' : 'Decision deadline' ?></dt><dd><?= e($displayQuoteDate($q['expires_at'])) ?></dd></div>
       <?php if(!empty($q['decision_reason'])): ?><div><dt>Decision reason</dt><dd><?= e($q['decision_reason']) ?></dd></div><?php endif ?>
     </dl>
+    <?php
+      $quotation=$q;
+      $quotationBooking=$detail;
+      $quotationSchedule=$detailScheduleData[(int)$detail['id']]??['total_days'=>(int)($detail['total_days']??0),'total_minutes'=>(int)($detail['total_minutes']??0),'sessions'=>[]];
+      $quotationCatalogPrices=$quotePriceMeta;
+      include __DIR__.'/includes/partials/multiday_quotation_context.php';
+    ?>
     <?php if(!empty($q['services'])): ?><h4>Service scope</h4><ul class="quotation-service-scope"><?php foreach($q['services'] as $qs):
       $sid=(int)$qs['service_id'];$method=$quoteMethods[$sid]??null;$methodLabel=$method==='fixed'?'Fixed Price':($method==='unit_based'?'Unit-Based Pricing':'Legacy quotation pricing');$requested=$qs['requested_quantity']??$qs['quantity'];
     ?><li><strong><?= e($qs['service_name_snapshot']) ?></strong>
@@ -925,7 +1005,11 @@ if ($requestsEnabled && $detail['status'] === 'in_progress' && SpecificQuoteTrav
     <dl class="quotation-history-facts"><div><dt>Labor subtotal</dt><dd>₱<?= number_format((float)$q['labor_subtotal'],2) ?></dd></div><div><dt>Materials subtotal</dt><dd>₱<?= number_format((float)$q['materials_subtotal'],2) ?></dd></div><div><dt>Total quotation</dt><dd><strong>₱<?= number_format((float)$q['total_amount'],2) ?></strong></dd></div></dl>
     <p class="text-muted"><?= $q['effective_status'] === 'accepted' ? 'This quotation is the accepted agreement.' : 'This quotation is a proposal.' ?> Additional work, materials, and charges require explicit approval.</p>
     <?php if($canRespond): ?>
-      <?php if($role === 'customer'): ?><form method="post" class="quotation-decision"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="accept"><input type="hidden" name="quotation_id" value="<?= (int)$q['id'] ?>"><button class="btn btn-primary"><?= $offeredOnSite ? 'Approve on-site variation and updated price' : ($isRev ? 'Accept revised quotation and update reservation' : 'Accept quotation and reserve appointment') ?></button></form><?php endif ?>
+      <?php if($role === 'customer'): ?>
+      <?php if((int)($detail['total_days']??0)>1&&!$offeredOnSite&&!$isRev): ?>
+      <div class="alert alert-info multiday-commitment-notice" role="note">Accepting this quotation reserves all <?= (int)$detail['total_days'] ?> scheduled dates at once. Work is completed sequentially from Day 1 through Day <?= (int)$detail['total_days'] ?>. If the project is cancelled mid-way, completed days remain recorded for audit and settlement.</div>
+      <?php endif; ?>
+      <form method="post" class="quotation-decision"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="accept"><input type="hidden" name="quotation_id" value="<?= (int)$q['id'] ?>"><button class="btn btn-primary"><?= $offeredOnSite ? 'Approve on-site variation and updated price' : ($isRev ? 'Accept revised quotation and update reservation' : 'Accept quotation and reserve appointment') ?></button></form><?php endif ?>
       <details class="quotation-alternative-action"><summary><?= $role === 'customer' ? 'Request a corrected offer' : 'Withdraw this offer' ?></summary><form method="post"><input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>"><input type="hidden" name="action" value="<?= $role === 'customer' ? 'reject' : 'withdraw' ?>"><input type="hidden" name="quotation_id" value="<?= (int)$q['id'] ?>"><label><?= $role === 'customer' ? 'Reason for rejection / requested correction' : 'Withdrawal reason' ?><textarea class="form-control" name="reason" required></textarea></label><button class="btn btn-secondary"><?= $role === 'customer' ? 'Reject and request corrected offer' : 'Withdraw offer' ?></button></form></details>
     <?php endif ?>
   </div>
@@ -1002,6 +1086,7 @@ $requestQuery=$pdo->prepare("SELECT b.id,b.status,b.scheduled_at,{$scopeSql} AS 
     WHERE {$listBaseWhere}{$requestStatusSql} ORDER BY b.id DESC LIMIT {$requestPageSize} OFFSET {$requestOffset}");
 $requestQuery->execute($listBaseParams);
 $requests=$requestQuery->fetchAll(PDO::FETCH_ASSOC);
+$requestScheduleDataById=fetchBookingSessionSchedules($pdo,array_column($requests,'id'));
 $listUrlParams=['filter'=>$listFilter];
 if($listSearch!=='')$listUrlParams['q']=$listSearch;
 $requestListUrl=static function(array $overrides=[])use($listUrlParams):string{
@@ -1046,9 +1131,10 @@ $appointmentTimeLabel = match ($r['status']) {
   <div class="worker-request-icon" aria-hidden="true"><?= e($r['category_icon'] ?: '🛠') ?></div>
   <div class="worker-request-main"><div class="worker-request-heading"><a href="?id=<?= (int)$r['id'] ?>">Request #<?= (int)$r['id'] ?> · <?= e($r['summary']??'') ?></a><span class="badge <?= $rBucket==='quotation_pending'?'badge-warning':($rBucket==='active'?'badge-success':'badge-neutral') ?>"><?= e(ucwords(str_replace('_',' ',$r['status']))) ?></span></div><p>From <strong><?= e($r['customer_name']) ?></strong> <span aria-hidden="true">·</span> <?= e($appointmentTimeLabel) ?>: <?= e(date('M j, Y · g:i A', strtotime($r['scheduled_at']))) ?></p><?php if((float)($r['display_total']??0)>0):?><small>Fixed quotation: ₱<?= number_format((float)$r['display_total'],2) ?></small><?php endif ?></div>
   <div class="worker-request-actions"><a class="btn <?= $rBucket==='quotation_pending'?'btn-primary':'btn-outline' ?> btn-sm" href="?id=<?= (int)$r['id'] ?><?= $rBucket==='quotation_pending'?'#prepare-quotation':'' ?>"><?= $rBucket==='quotation_pending'?'Send quote':'Open request' ?></a><a class="btn btn-ghost btn-sm" href="<?= e(BASE_URL) ?>/chat.php?booking_id=<?= (int)$r['id'] ?>">Message</a><?php if($rBucket==='quotation_pending'):?><a class="btn btn-ghost btn-sm" href="?id=<?= (int)$r['id'] ?>#decline-request">Decline</a><?php endif ?></div>
+  <?php $scheduleBooking=$r;$bookingSchedule=$requestScheduleDataById[(int)$r['id']]??['total_days'=>0,'total_minutes'=>0,'sessions'=>[]];include __DIR__.'/includes/partials/multiday_schedule.php'; ?>
 </article>
 <?php else: ?>
-<article class="card" data-qr-bucket="<?= e($rBucket) ?>" data-qr-text="<?= e(strtolower('#'.$r['id'].' '.($r['summary']??'').' '.$r['customer_name'].' '.$r['worker_name'])) ?>" style="padding:1rem;margin-bottom:.75rem"><div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;"><div><a href="?id=<?= (int)$r['id'] ?>" style="font-weight:700;">Request #<?= (int)$r['id'] ?> — <?= e($r['summary']??'') ?></a><p style="margin:.25rem 0 0;font-size:.875rem;color:var(--text-secondary);"><?= e($r['customer_name']) ?> → <?= e($r['worker_name']) ?> · <?= $role==='customer'?e($appointmentTimeLabel).': ':'' ?><?= e($r['scheduled_at']) ?></p></div><div style="display:flex;align-items:center;gap:.75rem;"><span data-status="<?= e($r['status']) ?>"><?= e(ucwords(str_replace('_',' ',$r['status']))) ?></span><?php if((float)($r['display_total']??0)>0):?><strong>PHP <?= number_format((float)$r['display_total'],2) ?></strong><?php endif ?><a class="btn btn-secondary btn-sm" href="?id=<?= (int)$r['id'] ?>">Open</a></div></div></article>
+<article class="card" data-qr-bucket="<?= e($rBucket) ?>" data-qr-text="<?= e(strtolower('#'.$r['id'].' '.($r['summary']??'').' '.$r['customer_name'].' '.$r['worker_name'])) ?>" style="padding:1rem;margin-bottom:.75rem"><div style="display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap;"><div><a href="?id=<?= (int)$r['id'] ?>" style="font-weight:700;">Request #<?= (int)$r['id'] ?> — <?= e($r['summary']??'') ?></a><p style="margin:.25rem 0 0;font-size:.875rem;color:var(--text-secondary);"><?= e($r['customer_name']) ?> → <?= e($r['worker_name']) ?> · <?= $role==='customer'?e($appointmentTimeLabel).': ':'' ?><?= e($r['scheduled_at']) ?></p></div><div style="display:flex;align-items:center;gap:.75rem;"><span data-status="<?= e($r['status']) ?>"><?= e(ucwords(str_replace('_',' ',$r['status']))) ?></span><?php if((float)($r['display_total']??0)>0):?><strong>PHP <?= number_format((float)$r['display_total'],2) ?></strong><?php endif ?><a class="btn btn-secondary btn-sm" href="?id=<?= (int)$r['id'] ?>">Open</a></div></div><?php $scheduleBooking=$r;$bookingSchedule=$requestScheduleDataById[(int)$r['id']]??['total_days'=>0,'total_minutes'=>0,'sessions'=>[]];include __DIR__.'/includes/partials/multiday_schedule.php'; ?></article>
 <?php endif; endforeach; endif; ?>
 <?php
 $requestRangeStart=$requestTotal>0?$requestOffset+1:0;

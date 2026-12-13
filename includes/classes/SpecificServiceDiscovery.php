@@ -13,11 +13,19 @@ class SpecificServiceDiscovery {
         if(!$manager->ready())throw new DomainException('Specific-service discovery is awaiting its database upgrade.');
         $date=$input['date']??'';$slot=$input['slot']??'';$sort=$input['sort']??'recommended';
         $mode=$input['scheduling_mode']??'specific';$period=$input['preferred_period']??'anytime';
-        if(!is_string($mode)||!in_array($mode,['specific','preferred_period','next_available'],true)
+        if(!is_string($mode)||!in_array($mode,['specific','preferred_period','next_available','multi_day'],true)
             ||!is_string($period)||!in_array($period,['morning','afternoon','anytime'],true))throw new DomainException('Choose a supported scheduling preference.');
-        if(!is_string($date)||!is_string($slot)||!in_array($sort,['recommended','rating','distance'],true))throw new DomainException('Choose valid discovery filters. Price sorting is not available for combined services.');
+        if(!is_string($date)||!is_string($slot)||!is_string($sort)||!in_array($sort,['recommended','rating','distance'],true))throw new DomainException('Choose valid discovery filters. Price sorting is not available for combined services.');
+        $multiDaySessions=[];
+        if($mode==='multi_day'){
+            $rawSessions=$input['sessions']??null;
+            if(!is_string($rawSessions)||strlen($rawSessions)>32768)throw new DomainException('Provide 2 to 7 valid work dates.');
+            $decodedSessions=json_decode($rawSessions,true);
+            if(!is_array($decodedSessions))throw new DomainException('Provide 2 to 7 valid work dates.');
+            $multiDaySessions=AppointmentValidator::normalizeMultiDaySessions($decodedSessions);
+        }
         if(($date!==''&&(!preg_match('/^\d{4}-\d{2}-\d{2}$/D',$date)||date('Y-m-d',strtotime($date))!==$date||$date<date('Y-m-d')))||($slot!==''&&($date===''||!in_array($slot,AppointmentValidator::STANDARD_SLOTS,true)))
-            ||($mode==='preferred_period'&&$date==='')||($mode==='next_available'&&($date!==''||$slot!=='')))throw new DomainException('Choose a valid appointment date and standard start time.');
+            ||($mode==='preferred_period'&&$date==='')||($mode==='next_available'&&($date!==''||$slot!==''))||($mode==='multi_day'&&($date!==''||$slot!=='')))throw new DomainException('Choose a valid appointment date and standard start time.');
         $workerFilterId = null;
         if (isset($input['worker_id']) && $input['worker_id'] !== '') {
             if (!is_scalar($input['worker_id'])) throw new DomainException('Choose a valid worker filter.');
@@ -46,11 +54,27 @@ class SpecificServiceDiscovery {
             GROUP BY wp.id HAVING COUNT(DISTINCT ws.service_id)=?");$q->execute($queryParams);$candidates=$q->fetchAll();
         $validator=new AppointmentValidator($pdo);$out=[];
         if($date!==''&&$mode==='specific')$validator=$validator->forSlotPreview(array_fill_keys(array_map('intval',array_column($candidates,'id')),null),[$date]);
+        elseif($mode==='multi_day')$validator=$validator->forSlotPreview(
+            array_fill_keys(array_map('intval',array_column($candidates,'id')),null),
+            array_column($multiDaySessions,'work_date')
+        );
         foreach($candidates as $w){
             if(!isWithinBacolodBoundary($w['service_lat'],$w['service_lng'])||!AppointmentValidator::isBookableByAvailability((bool)$w['is_available'],$w['accepts_advance_booking']===null?null:(bool)$w['accepts_advance_booking']))continue;
-            foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,$date?:null)['eligible'])continue 2;
+            if($mode==='multi_day'){
+                foreach($multiDaySessions as $session){
+                    foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,$session['work_date'])['eligible'])continue 3;
+                }
+            }else{
+                foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,$date?:null)['eligible'])continue 2;
+            }
             $scheduleStatus='Check appointment times';$suggestedAt=null;$scoreDate=$date;
-            if($mode==='specific'&&$date!==''&&$slot!==''){
+            if($mode==='multi_day'){
+                $scheduleCheck=$validator->validateMultiDaySessions((int)$w['id'],$multiDaySessions,['for_slot_view'=>true,'lat'=>$lat,'lng'=>$lng]);
+                if(!$scheduleCheck['valid'])continue;
+                $suggestedAt=$multiDaySessions[0]['work_date'].' '.$multiDaySessions[0]['start_time'];
+                $scoreDate=$multiDaySessions[0]['work_date'];
+                $scheduleStatus='Available across all '.$scheduleCheck['total_days'].' work dates';
+            }elseif($mode==='specific'&&$date!==''&&$slot!==''){
                 if(!$validator->validateAppointment((int)$w['id'],$date.' '.$slot.':00',['for_slot_view'=>true,'estimated_duration_hours'=>$duration,'lat'=>$lat,'lng'=>$lng])['valid'])continue;
                 $scheduleStatus='Preferred time feasible';$suggestedAt=$date.' '.$slot.':00';
             }elseif($mode==='preferred_period'||$mode==='next_available'){
@@ -63,7 +87,7 @@ class SpecificServiceDiscovery {
                 $available=false;foreach(AppointmentValidator::STANDARD_SLOTS as $time){if($validator->validateAppointment((int)$w['id'],$date.' '.$time.':00',['for_slot_view'=>true,'estimated_duration_hours'=>$duration,'lat'=>$lat,'lng'=>$lng])['valid']){$available=true;break;}}
                 if(!$available)continue;
             }
-            if($suggestedAt!==null)foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,substr($suggestedAt,0,10))['eligible'])continue 2;
+            if($suggestedAt!==null&&$mode!=='multi_day')foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,substr($suggestedAt,0,10))['eligible'])continue 2;
             // Phase 5C: only published, non-hidden customer-to-worker reviews enter DSS rating.
             require_once __DIR__ . '/SpecificQuoteReviewService.php';
             $revFilter = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo);

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../booking_schedule.php';
 require_once __DIR__.'/../booking_model.php';
 require_once __DIR__ . '/BookingStateMachine.php';
 require_once __DIR__ . '/../customer_profile.php';
@@ -175,6 +176,9 @@ class BookingService {
         $stmt->execute($params);
         if ($stmt->rowCount() !== 1) {
             throw new Exception('This booking was already updated. Refresh the page and review its current status.');
+        }
+        if (in_array($status, ['cancelled', 'declined', 'expired'], true)) {
+            syncBookingWorkSessionStatus($this->pdo, $bookingId, 'cancelled');
         }
         $history = $this->pdo->prepare('INSERT INTO booking_status_history (booking_id,from_status,to_status,changed_by,actor_role,reason) VALUES (?,?,?,?,?,?)');
         $changedBy = $this->userId > 0 ? $this->userId : null;
@@ -542,6 +546,7 @@ class BookingService {
             if ($update->rowCount() !== 1) {
                 throw new Exception('This booking was already updated. Refresh and check its current status.');
             }
+            syncBookingWorkSessionStatus($this->pdo, $bookingId, 'cancelled');
             $this->recordStatusHistory(
                 $bookingId,
                 self::STATUS_ACCEPTED,

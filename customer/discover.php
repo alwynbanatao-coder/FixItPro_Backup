@@ -248,8 +248,12 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
             </button>
           </div>
           <div class="filter-item-wrap">
-            <label for="discoveryDateInput"><?= svgIcon('calendar', 15) ?> <span>Preferred Date</span></label>
-            <input class="form-control" type="date" name="date" id="discoveryDateInput" min="<?= date('Y-m-d') ?>">
+            <label for="discoveryDateInputTrigger"><?= svgIcon('calendar', 15) ?> <span>Preferred Date</span></label>
+            <div class="fx-date-control" data-date-control>
+              <input class="fx-calendar-source" type="date" name="date" id="discoveryDateInput" min="<?= date('Y-m-d') ?>" tabindex="-1" aria-hidden="true">
+              <button type="button" class="form-control fx-date-trigger" id="discoveryDateInputTrigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="discoveryDateCalendar">Choose a date</button>
+              <div class="fx-date-popover" id="discoveryDateCalendar" role="dialog" aria-label="Choose preferred date" hidden></div>
+            </div>
           </div>
           <div class="filter-item-wrap">
             <label for="discoverySlotInput"><?= svgIcon('clock', 15) ?> <span>Preferred Start Time</span></label>
@@ -385,7 +389,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
   </form>
 
   <!-- STEP 2 & STEP 3: DETAILS + REVIEW & SUBMIT -->
-  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" enctype="multipart/form-data" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>">
+  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" enctype="multipart/form-data" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>" data-multiday-availability-url="<?= e(BASE_URL.'/api/check_multiday_availability.php') ?>">
     <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>">
     <input type="hidden" name="action" value="create">
     <input type="hidden" name="request_key" value="<?= e($requestKey) ?>">
@@ -393,16 +397,18 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
     <input type="hidden" data-field="services" id="guidedServicesInput" value="<?= e(implode(',', $preselectedServices)) ?>">
     <input type="hidden" name="preferred_at" id="guidedPreferredAtInput" value="">
     <input type="hidden" name="requested_at" id="guidedRequestedAtInput" value="">
+    <input type="hidden" name="sessions" id="guidedMultiDaySessionsInput" value="" disabled>
 
     <!-- STEP 2: DETAILS & LOCATION -->
     <section class="card guided-step-pane" id="guidedPane2" style="padding:1.25rem;" aria-labelledby="guidedPane2Title">
       <div class="fx-step-guide-bar" role="note">
         <span class="fx-step-guide-badge"><?= svgIcon('info', 14) ?> Step 2 of 3</span>
-        <span>Choose your preferred schedule &amp; compare workers below. Next you'll review your details before sending the quotation request.</span>
+        <span>Compare eligible workers for your chosen schedule. Availability is checked before you review and send the request.</span>
       </div>
       <div class="fx-choice-summary-strip" id="fxStep2ChoiceSummary" aria-label="Your Step 1 selections">
         <span class="fx-choice-chip" id="fxSummaryServiceChip"><?= svgIcon('wrench', 13) ?> <span>Selected service</span></span>
         <span class="fx-choice-chip" id="fxSummaryLocationChip"><?= svgIcon('pin', 13) ?> <span>Bacolod City</span></span>
+        <span class="fx-choice-chip" id="fxSummaryScheduleChip" aria-label="Active schedule" aria-live="polite" hidden></span>
         <button type="button" class="fx-choice-edit-link" onclick="document.getElementById('btnBackToStep1')?.click()">Edit Step 1</button>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;margin-bottom:1rem;">
@@ -427,27 +433,110 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
                 <option value="next_available">Earliest Available (Same-Day / Urgent) — Soonest open slot (as early as 1 hour from now for online workers)</option>
                 <option value="preferred_period">Flexible Schedule — Pick a date and preferred time of day</option>
                 <option value="specific">Specific Date &amp; Time — Exact date and 30-minute start time</option>
+                <option value="multi_day">Multi-Day Project (2-7 Days)</option>
               </select>
               <div class="guided-schedule-modes" role="radiogroup" aria-label="Scheduling preference">
                 <label><input type="radio" name="visible_scheduling_mode" value="next_available"><strong>Earliest Available (Same-Day / Urgent)</strong><span>Find the soonest open slot — as early as 1 hour from now for online workers.</span></label>
                 <label><input type="radio" name="visible_scheduling_mode" value="preferred_period"><strong>Flexible Schedule</strong><span>Pick a date and preferred time of day (Morning, Afternoon/Evening, or Any time).</span></label>
                 <label><input type="radio" name="visible_scheduling_mode" value="specific"><strong>Specific Date &amp; Time</strong><span>Choose an exact date and 30-minute start time.</span></label>
+                <label><input type="radio" name="visible_scheduling_mode" value="multi_day"><strong>Multi-Day Project (2-7 Days)</strong><span>Schedule separate work dates with custom daily shifts.</span></label>
               </div>
             </div>
-            <div class="guided-preference-fields" id="step2PreferredPeriodFields" hidden>
-              <div class="form-group">
-                <label for="step2PreferredDate">Preferred date</label>
-                <input class="form-control" type="date" id="step2PreferredDate" name="preferred_date" min="<?= date('Y-m-d') ?>" disabled>
+            <div class="schedule-picker-summary" aria-live="polite">
+              <div>
+                <strong id="schedulePickerSummary">Choose a schedule to continue</strong>
+                <span id="schedulePickerDates">Your selected dates and times will appear here.</span>
               </div>
-              <div class="form-group">
-                <label for="step2PreferredPeriod">Preferred time of day</label>
-                <select class="form-control" id="step2PreferredPeriod" name="preferred_period" disabled>
-                  <option value="anytime">Any time (8:00 AM – 10:00 PM)</option>
-                  <option value="morning">Morning (8:00 AM – 12:00 PM)</option>
-                  <option value="afternoon">Afternoon &amp; Evening (12:00 PM – 10:00 PM)</option>
-                </select>
-              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="schedulePickerTrigger">Edit Schedule</button>
             </div>
+            <dialog id="schedulePickerModal" class="schedule-picker-modal" role="dialog" aria-modal="true" aria-labelledby="schedulePickerTitle" aria-describedby="schedulePickerDescription">
+              <div class="schedule-picker-dialog">
+                <header class="schedule-picker-header">
+                  <div>
+                    <h2 id="schedulePickerTitle">Choose your schedule</h2>
+                    <p id="schedulePickerDescription">Set a preferred date or daily shifts. Availability is confirmed before you send a request.</p>
+                  </div>
+                  <button type="button" class="btn btn-ghost btn-sm schedule-picker-close" id="schedulePickerClose" aria-label="Close schedule picker">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                  </button>
+                </header>
+                <div class="schedule-picker-mode-tabs" role="group" aria-label="Schedule type">
+                  <button type="button" class="btn btn-ghost btn-sm" data-schedule-picker-mode="next_available">Soonest</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-schedule-picker-mode="preferred_period">Flexible</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-schedule-picker-mode="specific">Specific</button>
+                  <button type="button" class="btn btn-ghost btn-sm" data-schedule-picker-mode="multi_day">Multi-day</button>
+                </div>
+                <p id="schedulePickerError" class="alert alert-danger schedule-picker-error" role="alert" hidden></p>
+                <p id="schedulePickerSoonestHelp" class="schedule-picker-soonest" hidden>We’ll look for the soonest available appointment after you find a worker. No date or time is reserved yet.</p>
+                <div class="guided-preference-fields" id="step2PreferredPeriodFields" hidden>
+                  <div class="form-group">
+                    <label for="step2PreferredDateTrigger">Preferred date</label>
+                    <div class="fx-date-control" data-date-control>
+                      <input class="fx-calendar-source" type="date" id="step2PreferredDate" name="preferred_date" min="<?= date('Y-m-d') ?>" disabled tabindex="-1" aria-hidden="true">
+                      <button type="button" class="form-control fx-date-trigger" id="step2PreferredDateTrigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="step2PreferredDateCalendar" disabled>Choose a date</button>
+                      <div class="fx-date-popover" id="step2PreferredDateCalendar" role="dialog" aria-label="Choose preferred date" hidden></div>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="step2PreferredPeriod">Preferred time of day</label>
+                    <select class="form-control" id="step2PreferredPeriod" name="preferred_period" disabled>
+                      <option value="anytime">Any time (8:00 AM – 10:00 PM)</option>
+                      <option value="morning">Morning (8:00 AM – 12:00 PM)</option>
+                      <option value="afternoon">Afternoon &amp; Evening (12:00 PM – 10:00 PM)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="guided-multiday-fields" id="step2MultiDayFields" hidden>
+                  <p class="guided-schedule-help">Choose 2 to 7 different future dates. Each daily shift must be 1 to 12 hours and start/end on a 30-minute boundary.</p>
+                  <div class="guided-multiday-layout">
+                    <div class="fx-calendar-panel">
+                      <div id="guidedMultiDayCalendar" class="fx-calendar-view" role="group" aria-label="Select multi-day work dates"></div>
+                      <div class="fx-calendar-presets" role="group" aria-label="Multi-day date presets">
+                        <button type="button" class="btn btn-ghost btn-sm" data-multiday-preset="mwf">Mon / Wed / Fri</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-multiday-preset="back-to-back">2-Day Back-to-Back</button>
+                        <button type="button" class="btn btn-ghost btn-sm" data-multiday-preset="reset">Reset</button>
+                      </div>
+                      <p id="guidedMultiDayCalendarStatus" class="fx-calendar-status" role="status" aria-live="polite">Select at least two future work dates.</p>
+                    </div>
+                    <div class="guided-multiday-schedule">
+                      <div class="guided-multiday-schedule-heading">
+                        <h3>Daily shifts</h3>
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnAddMultiDaySession">+ Add Work Date</button>
+                      </div>
+                      <div id="guidedMultiDayRows" class="guided-multiday-rows" aria-label="Daily work sessions"></div>
+                      <div class="guided-multiday-actions">
+                        <button type="button" class="btn btn-ghost btn-sm" id="btnCopyMultiDayHours">Copy Day 1 hours to all</button>
+                      </div>
+                      <div id="guidedMultiDaySummary" class="guided-multiday-summary" role="status" aria-live="polite">0 of 7 Days Selected - 0.0 Total Hours</div>
+                      <div id="step2MultiDayAvailability" class="alert alert-info guided-multiday-availability" role="status" aria-live="polite" hidden></div>
+                    </div>
+                  </div>
+                </div>
+                <div id="step2SpecificDateTimeRow" class="guided-preference-fields" hidden>
+                  <div class="form-group">
+                    <label for="step2DatePickerTrigger">Selected Appointment Date *</label>
+                    <div class="fx-date-control" data-date-control>
+                      <input class="fx-calendar-source" type="date" id="step2DatePicker" min="<?= date('Y-m-d') ?>" required tabindex="-1" aria-hidden="true">
+                      <button type="button" class="form-control fx-date-trigger" id="step2DatePickerTrigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="step2DatePickerCalendar" disabled>Choose a date</button>
+                      <div class="fx-date-popover" id="step2DatePickerCalendar" role="dialog" aria-label="Choose appointment date" hidden></div>
+                    </div>
+                  </div>
+                  <div class="form-group">
+                    <label for="step2SlotPicker">Preferred Start Time * (Worker availability checked after selection)</label>
+                    <select class="form-control" id="step2SlotPicker" required disabled>
+                      <option value="">Choose a time slot</option>
+                      <?php foreach($preferredStartTimes as $time): ?>
+                        <option value="<?= e($time) ?>"><?= e(date('g:i A', strtotime($time))) ?></option>
+                      <?php endforeach ?>
+                    </select>
+                  </div>
+                </div>
+                <div class="schedule-picker-footer">
+                  <button type="button" class="btn btn-ghost" id="schedulePickerCancel">Cancel</button>
+                  <button type="button" class="btn btn-primary" id="schedulePickerApply">Apply Schedule</button>
+                </div>
+              </div>
+            </dialog>
             <p class="guided-schedule-help" id="step2SchedulingHelp">Choose a preferred date and 30-minute start time. We’ll check the worker’s full appointment availability before confirmation.</p>
             <button type="button" class="btn btn-ghost btn-sm" id="btnFindAppointmentSuggestions">Find appointment times</button>
             <div id="step2AppointmentSuggestions" class="guided-appointment-suggestions" role="status" aria-live="polite" hidden></div>
@@ -481,22 +570,6 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
             </div>
           </div>
           <style>#step2JobPhotoPreview:not([hidden]) { display: flex; }</style>
-
-          <div id="step2SpecificDateTimeRow" class="guided-preference-fields" hidden>
-            <div class="form-group">
-              <label for="step2DatePicker">Selected Appointment Date *</label>
-              <input class="form-control" type="date" id="step2DatePicker" min="<?= date('Y-m-d') ?>" required>
-            </div>
-            <div class="form-group">
-              <label for="step2SlotPicker">Preferred Start Time * (Worker availability checked after selection)</label>
-              <select class="form-control" id="step2SlotPicker" required>
-                <option value="">Choose a time slot</option>
-                <?php foreach($preferredStartTimes as $time): ?>
-                  <option value="<?= e($time) ?>"><?= e(date('g:i A', strtotime($time))) ?></option>
-                <?php endforeach ?>
-              </select>
-            </div>
-          </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;">
             <div class="form-group">

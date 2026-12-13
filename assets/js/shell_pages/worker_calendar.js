@@ -16,7 +16,46 @@ export function mount(main) {
   const sameDay = (a,b) => a.getFullYear()===b.getFullYear() && a.getMonth()===b.getMonth() && a.getDate()===b.getDate();
   const inMonth = event => event.date.getFullYear()===shown.getFullYear() && event.date.getMonth()===shown.getMonth();
   const el = (tag, className, label) => { const node=document.createElement(tag); if(className)node.className=className;if(label!==undefined)node.textContent=label;return node; };
-  const eventLink = (event, compact=false) => { const full=`${timeName.format(event.date)} · ${event.title}`;const link=el(event.url?'a':'span','worker-cal-event',compact?`${timeName.format(event.date)} · #${event.id}`:full);if(event.url)link.href=event.url;link.title=full;link.style.setProperty('--worker-event-color',event.color||'var(--color-primary)');return link; };
+  const eventLink = (event, compact=false) => {
+    const end = event.end ? new Date(event.end) : null;
+    const shift = end && !Number.isNaN(end.getTime())
+      ? `${timeName.format(event.date)} – ${timeName.format(end)}`
+      : timeName.format(event.date);
+    const bookingId = event.bookingId || event.id;
+    const location = [event.customerName, event.barangay].filter(Boolean).join(' · ');
+    const full = [event.dayLabel, event.serviceTitle || event.title, shift, location, event.statusLabel].filter(Boolean).join(' · ');
+    const singleDayLabel = `${timeName.format(event.date)} · ${event.title}`;
+    const link = el(event.url ? 'a' : 'span', `worker-cal-event${compact ? ' is-compact' : ''}`);
+    if (event.url) link.href = event.url;
+    link.title = event.dayLabel ? full : singleDayLabel;
+    link.setAttribute('aria-label', event.dayLabel ? full : singleDayLabel);
+    link.style.setProperty('--worker-event-color', event.color || 'var(--color-primary)');
+    if (event.dayLabel) link.dataset.status = event.status || '';
+
+    if (compact && !event.dayLabel) {
+      link.textContent = `${timeName.format(event.date)} · #${bookingId}`;
+      return link;
+    }
+
+    if (compact) {
+      link.append(
+        el('span', 'worker-cal-event__shift', shift),
+        el('span', 'worker-cal-event__day', event.dayLabel)
+      );
+      const status = el('span', `worker-cal-event__status is-${event.status || 'pending'}`, event.statusLabel || 'Pending');
+      link.append(status);
+      return link;
+    }
+
+    link.append(el('strong', `worker-cal-event__title${event.dayLabel ? '' : ' is-legacy'}`, event.dayLabel
+      ? `${event.dayLabel} · ${event.serviceTitle || event.title}`
+      : singleDayLabel));
+    if (event.dayLabel) {
+      link.append(el('span', 'worker-cal-event__meta', [shift, location].filter(Boolean).join(' · ')));
+      link.append(el('span', `worker-cal-event__status is-${event.status || 'pending'}`, event.statusLabel || 'Pending'));
+    }
+    return link;
+  };
   function render() {
     root.replaceChildren();
     const toolbar=el('div','worker-cal-toolbar');

@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../booking_schedule.php';
 
 require_once __DIR__ . '/BookingPricing.php';
 require_once __DIR__ . '/BookingCancellation.php';
@@ -159,6 +160,7 @@ final class SpecificQuoteAccountabilityService {
                 ->execute(['No-show report: ' . mb_substr($reason, 0, 450), $bookingId]);
             $this->p->prepare("UPDATE bookings SET status='cancelled', cancelled_by=?, requires_admin_review=1, updated_at=NOW() WHERE id=? AND status IN ('accepted','arrived')")
                 ->execute([$role, $bookingId]);
+            syncBookingWorkSessionStatus($this->p, $bookingId, 'cancelled');
             $this->recordHistory($b, $uid, $role, 'cancelled', "No-show allegation ({$type}) reported for administrator review: {$reason}");
 
             $this->p->prepare("INSERT IGNORE INTO booking_accountability_incidents

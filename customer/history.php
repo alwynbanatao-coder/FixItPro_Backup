@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/booking_schedule.php';
 requireLogin(ROLE_CUSTOMER);
 require_once __DIR__ . '/../includes/classes/AppointmentValidator.php';
 require_once __DIR__ . '/../includes/booking_cancellation_view.php';
@@ -40,6 +41,7 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$user['id'], $limit, $offset]);
 $bookings = $stmt->fetchAll();
+$bookingScheduleDataById = fetchBookingSessionSchedules($pdo, array_column($bookings, 'id'));
 
 // Pre-fetch reviewed booking IDs in bulk — avoids N+1 query in the loop below
 $reviewedBookingIds = [];
@@ -273,6 +275,7 @@ include __DIR__ . '/../includes/header.php';
             <div style="font-size:0.875rem;font-weight:600;color:var(--text-primary);"><?= date('M d, Y', strtotime($b['scheduled_at'])) ?></div>
             <div style="font-size:0.78rem;color:var(--text-muted);margin-top:2px;"><?= date('g:i A', strtotime($b['scheduled_at'])) ?></div>
           </div>
+          <?php $scheduleBooking=$b;$bookingSchedule=$bookingScheduleDataById[(int)$b['id']]??['total_days'=>(int)($b['total_days']??0),'total_minutes'=>(int)($b['total_minutes']??0),'sessions'=>[]];include __DIR__ . '/../includes/partials/multiday_schedule.php'; ?>
         </td>
         <td data-label="Status">
           <div class="history-status-wrap">

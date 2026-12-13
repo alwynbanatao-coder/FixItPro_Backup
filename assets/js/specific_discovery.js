@@ -104,7 +104,6 @@ window.FixItDiscoveryMount = function () {
     const scheduleSection = document.getElementById('step2SchedulingMode')?.closest('fieldset');
     const notesSection = document.getElementById('step2Notes')?.closest('.form-group');
     const photoSection = document.getElementById('step2JobPhoto')?.closest('.form-group');
-    const dateSection = document.getElementById('step2DatePicker')?.parentElement?.parentElement;
     const addressSection = document.getElementById('step2Barangay')?.closest('.form-group')?.parentElement;
     const landmarkSection = document.getElementById('step2Landmark')?.closest('.form-group');
     const recipientSection = document.getElementById('step2RecipientType')?.closest('.form-group');
@@ -217,7 +216,6 @@ window.FixItDiscoveryMount = function () {
     makeGroup('unified-description', 'Job description', [notesSection, photoSection]);
     const step1ActionWrap = step1Action?.closest('.discover-toolbar-cta');
     if (step1ActionWrap) detailSections.after(step1ActionWrap);
-    if (dateSection) dateSection.hidden = true; // worker-specific suggestion state
     if (step1Action) { step1Action.type = 'button'; step1Action.textContent = 'Find Matching Workers'; }
     if (comparisonToggle && workerComparison && workerPane) {
         workerPane.insertBefore(comparisonToggle, detailsGrid);
@@ -275,6 +273,12 @@ window.FixItDiscoveryMount = function () {
     let step2Eligible = false;
     let suggestionSequence = 0;
     let selectedSuggestionKind = '';
+    const discoveryState = {
+        schedule: {
+            mode: '',
+            multiDaySessions: [],
+        },
+    };
 
     const svgNS = 'http://www.w3.org/2000/svg';
     function createPinIcon(color, label) {
@@ -389,7 +393,13 @@ window.FixItDiscoveryMount = function () {
         }
         if (step === 3 && currentStep !== 3) {
             if (!step2Eligible) {
-                showStep2Error('Choose a feasible appointment for this worker before reviewing your request.', document.getElementById('btnFindAppointmentSuggestions'));
+                const mode = document.getElementById('step2SchedulingMode')?.value || '';
+                showStep2Error(
+                    mode === 'multi_day'
+                        ? 'Wait for the availability check across all selected work dates before reviewing your request.'
+                        : 'Choose a feasible appointment for this worker before reviewing your request.',
+                    mode === 'multi_day' ? null : document.getElementById('btnFindAppointmentSuggestions'),
+                );
                 return;
             }
             if (!validateBookingDetails()) return;
@@ -475,19 +485,641 @@ window.FixItDiscoveryMount = function () {
         results.replaceChildren(state);
     }
 
-    function syncPreferredAt() {
-        const d = document.getElementById('step2DatePicker')?.value || '';
-        const t = document.getElementById('step2SlotPicker')?.value || '';
-        const prefInput = document.getElementById('guidedPreferredAtInput');
-        if (prefInput) prefInput.value = d && t ? `${d} ${t}:00` : '';
-    }
-
     function syncRequestedAtFromSelection() {
         const mode = document.getElementById('step2SchedulingMode')?.value || '';
         const d = document.getElementById('step2DatePicker')?.value || '';
         const t = document.getElementById('step2SlotPicker')?.value || '';
         const requestedAt = document.getElementById('guidedRequestedAtInput');
+        if (mode === 'multi_day') {
+            if (requestedAt) { requestedAt.value = ''; requestedAt.disabled = true; }
+            return;
+        }
+        if (requestedAt) requestedAt.disabled = false;
         if (requestedAt) requestedAt.value = mode === 'specific' && d && t ? `${d} ${t}:00` : '';
+    }
+
+    function manilaToday() {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Manila', year: 'numeric', month: '2-digit', day: '2-digit',
+        }).formatToParts(new Date());
+        const value = type => parts.find(part => part.type === type)?.value || '';
+        return `${value('year')}-${value('month')}-${value('day')}`;
+    }
+
+    function manilaTomorrow() {
+        const [year, month, day] = manilaToday().split('-').map(Number);
+        return new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
+    }
+
+    function dateKeyToUtc(dateKey) {
+        const [year, month, day] = String(dateKey || '').split('-').map(Number);
+        return new Date(Date.UTC(year, month - 1, day));
+    }
+
+    function dateKeyFromUtc(date) {
+        return date.toISOString().slice(0, 10);
+    }
+
+    function monthFromDateKey(dateKey) {
+        const date = dateKeyToUtc(dateKey || manilaToday());
+        return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1));
+    }
+
+    function formatCalendarDate(dateKey) {
+        if (!dateKey) return '';
+        return new Intl.DateTimeFormat('en-US', {
+            weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+        }).format(dateKeyToUtc(dateKey));
+    }
+
+    function renderMonthCalendar(mount, month, selectedDates, minimumDate, options = {}) {
+        if (!mount) return;
+        mount.replaceChildren();
+
+        const toolbar = document.createElement('div');
+        toolbar.className = 'fx-calendar-toolbar';
+        const previous = document.createElement('button');
+        previous.type = 'button';
+        previous.className = 'btn btn-ghost btn-sm fx-calendar-nav';
+        previous.dataset.calendarNav = 'previous';
+        previous.textContent = 'Prev';
+        previous.setAttribute('aria-label', 'Previous month');
+        const monthLabel = document.createElement('strong');
+        monthLabel.className = 'fx-calendar-month';
+        monthLabel.textContent = new Intl.DateTimeFormat('en-PH', {
+            month: 'long', year: 'numeric', timeZone: 'UTC',
+        }).format(month);
+        const next = document.createElement('button');
+        next.type = 'button';
+        next.className = 'btn btn-ghost btn-sm fx-calendar-nav';
+        next.dataset.calendarNav = 'next';
+        next.textContent = 'Next';
+        next.setAttribute('aria-label', 'Next month');
+        toolbar.append(previous, monthLabel, next);
+
+        const weekdays = document.createElement('div');
+        weekdays.className = 'fx-calendar-weekdays';
+        ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].forEach(label => {
+            const day = document.createElement('span');
+            day.textContent = label;
+            weekdays.appendChild(day);
+        });
+
+        const grid = document.createElement('div');
+        grid.className = 'fx-calendar-grid';
+        const year = month.getUTCFullYear();
+        const monthIndex = month.getUTCMonth();
+        const firstWeekday = (new Date(Date.UTC(year, monthIndex, 1)).getUTCDay() + 6) % 7;
+        const daysInMonth = new Date(Date.UTC(year, monthIndex + 1, 0)).getUTCDate();
+        for (let index = 0; index < firstWeekday; index += 1) {
+            const spacer = document.createElement('span');
+            spacer.className = 'fx-calendar-empty';
+            spacer.setAttribute('aria-hidden', 'true');
+            grid.appendChild(spacer);
+        }
+
+        const selected = new Set(selectedDates);
+        for (let dayNumber = 1; dayNumber <= daysInMonth; dayNumber += 1) {
+            const dateKey = dateKeyFromUtc(new Date(Date.UTC(year, monthIndex, dayNumber)));
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'fx-calendar-day';
+            button.dataset.date = dateKey;
+            button.disabled = dateKey < minimumDate;
+            button.setAttribute('aria-pressed', String(selected.has(dateKey)));
+            const dateLabel = options.sequence?.has(dateKey)
+                ? `Day ${options.sequence.get(dateKey)}, ${formatCalendarDate(dateKey)}`
+                : formatCalendarDate(dateKey);
+            button.setAttribute('aria-label', options.conflicts?.has(dateKey)
+                ? `${dateLabel}, availability conflict`
+                : dateLabel);
+            const number = document.createElement('span');
+            number.className = 'fx-calendar-day-number';
+            number.textContent = String(dayNumber);
+            button.appendChild(number);
+            if (selected.has(dateKey)) {
+                button.classList.add('is-selected');
+                if (options.sequence?.has(dateKey)) {
+                    const badge = document.createElement('span');
+                    badge.className = 'fx-calendar-sequence';
+                    badge.textContent = `D${options.sequence.get(dateKey)}`;
+                    button.appendChild(badge);
+                }
+            }
+            if (options.conflicts?.has(dateKey)) {
+                button.classList.add('is-conflict');
+                button.title = 'Availability conflict';
+            }
+            if (dateKey === manilaToday()) button.classList.add('is-today');
+            button.addEventListener('click', () => options.onSelect?.(dateKey));
+            grid.appendChild(button);
+        }
+
+        const monthBody = document.createElement('div');
+        monthBody.className = 'fx-calendar-month-body';
+        monthBody.append(weekdays, grid);
+        previous.addEventListener('click', event => options.onMonthChange?.(-1, event.currentTarget.dataset.calendarNav));
+        next.addEventListener('click', event => options.onMonthChange?.(1, event.currentTarget.dataset.calendarNav));
+        mount.append(toolbar, monthBody);
+    }
+
+    const datePickerDefinitions = [
+        { sourceId: 'discoveryDateInput', triggerId: 'discoveryDateInputTrigger', popoverId: 'discoveryDateCalendar' },
+        { sourceId: 'step2PreferredDate', triggerId: 'step2PreferredDateTrigger', popoverId: 'step2PreferredDateCalendar' },
+        { sourceId: 'step2DatePicker', triggerId: 'step2DatePickerTrigger', popoverId: 'step2DatePickerCalendar' },
+    ];
+    const datePickerStates = new Map();
+    let multiDayCalendarMonth = monthFromDateKey(manilaToday());
+    let multiDayConflicts = new Set();
+
+    function syncDatePickerTrigger(sourceId) {
+        const source = document.getElementById(sourceId);
+        const trigger = document.getElementById(`${sourceId}Trigger`);
+        const state = datePickerStates.get(sourceId);
+        if (!source || !trigger) return;
+        trigger.textContent = source.value ? formatCalendarDate(source.value) : 'Choose a date';
+        trigger.setAttribute('aria-label', source.value
+            ? `Selected date: ${formatCalendarDate(source.value)}. Change date`
+            : 'Choose a date');
+        if (state?.popover && !state.popover.hidden) renderDatePicker(sourceId);
+        updateSchedulePickerSummary();
+    }
+
+    function renderDatePicker(sourceId) {
+        const state = datePickerStates.get(sourceId);
+        if (!state) return;
+        const selectedDate = state.source.value;
+        renderMonthCalendar(
+            state.popover,
+            state.month,
+            selectedDate ? [selectedDate] : [],
+            manilaToday(),
+            {
+                onMonthChange: (amount, navigation) => {
+                    state.month = new Date(Date.UTC(state.month.getUTCFullYear(), state.month.getUTCMonth() + amount, 1));
+                    renderDatePicker(sourceId);
+                    state.popover.querySelector(`[data-calendar-nav="${navigation}"]`)?.focus();
+                },
+                onSelect: dateKey => {
+                    state.source.value = dateKey;
+                    syncDatePickerTrigger(sourceId);
+                    state.source.dispatchEvent(new Event('input', { bubbles: true }));
+                    state.source.dispatchEvent(new Event('change', { bubbles: true }));
+                    closeDatePicker(sourceId);
+                    state.trigger.focus();
+                },
+            },
+        );
+    }
+
+    function closeDatePicker(sourceId, returnFocus = false) {
+        const state = datePickerStates.get(sourceId);
+        if (!state) return;
+        state.popover.hidden = true;
+        state.trigger.setAttribute('aria-expanded', 'false');
+        if (returnFocus) state.trigger.focus();
+    }
+
+    function initializeDatePickers() {
+        datePickerDefinitions.forEach(definition => {
+            const source = document.getElementById(definition.sourceId);
+            const trigger = document.getElementById(definition.triggerId);
+            const popover = document.getElementById(definition.popoverId);
+            if (!source || !trigger || !popover) return;
+            const state = { source, trigger, popover, month: monthFromDateKey(source.value || manilaToday()) };
+            datePickerStates.set(definition.sourceId, state);
+            syncDatePickerTrigger(definition.sourceId);
+            trigger.addEventListener('click', () => {
+                if (trigger.disabled) return;
+                const isOpen = !popover.hidden;
+                datePickerDefinitions.forEach(item => closeDatePicker(item.sourceId));
+                if (isOpen) return;
+                state.month = monthFromDateKey(source.value || manilaToday());
+                popover.hidden = false;
+                trigger.setAttribute('aria-expanded', 'true');
+                renderDatePicker(definition.sourceId);
+                if (source.value) popover.querySelector(`[data-date="${source.value}"]`)?.focus();
+                else popover.querySelector('.fx-calendar-day:not(:disabled)')?.focus();
+            }, { signal: lifecycle.signal });
+            source.addEventListener('input', () => syncDatePickerTrigger(definition.sourceId), { signal: lifecycle.signal });
+            source.addEventListener('change', () => syncDatePickerTrigger(definition.sourceId), { signal: lifecycle.signal });
+            popover.addEventListener('keydown', event => {
+                if (event.key === 'Escape') {
+                    event.preventDefault();
+                    closeDatePicker(definition.sourceId, true);
+                }
+            }, { signal: lifecycle.signal });
+        });
+        document.addEventListener('click', event => {
+            datePickerDefinitions.forEach(definition => {
+                const state = datePickerStates.get(definition.sourceId);
+                if (state && !state.source.closest('[data-date-control]')?.contains(event.target)) {
+                    closeDatePicker(definition.sourceId);
+                }
+            });
+        }, { signal: lifecycle.signal });
+    }
+
+    function multiDayRows() {
+        return Array.from(document.querySelectorAll('#guidedMultiDayRows [data-multiday-row]'));
+    }
+
+    function selectedMultiDayDates() {
+        return multiDayRows()
+            .map(row => row.querySelector('[data-session-date]')?.value || '')
+            .filter(Boolean)
+            .sort();
+    }
+
+    function renderMultiDayCalendar() {
+        const sequence = new Map(selectedMultiDayDates().map((date, index) => [date, index + 1]));
+        renderMonthCalendar(
+            document.getElementById('guidedMultiDayCalendar'),
+            multiDayCalendarMonth,
+            Array.from(sequence.keys()),
+            manilaTomorrow(),
+            {
+                sequence,
+                conflicts: multiDayConflicts,
+                onMonthChange: (amount, navigation) => {
+                    multiDayCalendarMonth = new Date(Date.UTC(
+                        multiDayCalendarMonth.getUTCFullYear(),
+                        multiDayCalendarMonth.getUTCMonth() + amount,
+                        1,
+                    ));
+                    renderMultiDayCalendar();
+                    document.querySelector(`#guidedMultiDayCalendar [data-calendar-nav="${navigation}"]`)?.focus();
+                },
+                onSelect: dateKey => toggleMultiDayDate(dateKey),
+            },
+        );
+    }
+
+    function multiDayTimeOptions() {
+        const options = [];
+        for (let minutes = 8 * 60; minutes <= 22 * 60; minutes += 30) {
+            const hour = String(Math.floor(minutes / 60)).padStart(2, '0');
+            const minute = String(minutes % 60).padStart(2, '0');
+            const value = `${hour}:${minute}`;
+            const parsed = new Date(`1970-01-01T${value}:00+08:00`);
+            options.push({
+                value,
+                label: new Intl.DateTimeFormat('en-PH', {
+                    timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit',
+                }).format(parsed),
+            });
+        }
+        return options;
+    }
+
+    let multiDayRowSequence = 0;
+
+    function createMultiDayRow(session = {}) {
+        const rows = document.getElementById('guidedMultiDayRows');
+        if (!rows) return;
+        const index = ++multiDayRowSequence;
+        const row = document.createElement('section');
+        row.className = 'guided-multiday-session';
+        row.dataset.multidayRow = '';
+
+        const head = document.createElement('div');
+        head.className = 'guided-multiday-session-head';
+        const title = document.createElement('h4');
+        title.className = 'guided-multiday-day-label';
+        title.dataset.dayLabel = '';
+        const dateLabel = document.createElement('time');
+        dateLabel.dataset.dayDate = '';
+        const hours = document.createElement('span');
+        hours.className = 'guided-multiday-hours';
+        hours.dataset.hoursBadge = '';
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn btn-ghost btn-sm guided-multiday-remove';
+        remove.setAttribute('aria-label', 'Remove work date');
+        remove.title = 'Remove work date';
+        const removeIcon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        removeIcon.setAttribute('viewBox', '0 0 24 24');
+        removeIcon.setAttribute('width', '16');
+        removeIcon.setAttribute('height', '16');
+        removeIcon.setAttribute('fill', 'none');
+        removeIcon.setAttribute('stroke', 'currentColor');
+        removeIcon.setAttribute('stroke-width', '1.8');
+        removeIcon.setAttribute('stroke-linecap', 'round');
+        removeIcon.setAttribute('stroke-linejoin', 'round');
+        removeIcon.setAttribute('aria-hidden', 'true');
+        removeIcon.setAttribute('focusable', 'false');
+        const removePath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+        removePath.setAttribute('d', 'M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v5M14 11v5');
+        removeIcon.appendChild(removePath);
+        const removeText = document.createElement('span');
+        removeText.className = 'sr-only';
+        removeText.textContent = 'Remove work date';
+        remove.append(removeIcon, removeText);
+        remove.addEventListener('click', () => {
+            const date = row.querySelector('[data-session-date]')?.value;
+            if (date) toggleMultiDayDate(date);
+        }, { signal: lifecycle.signal });
+        head.append(title, dateLabel, hours, remove);
+
+        const controls = document.createElement('div');
+        controls.className = 'guided-multiday-session-controls';
+        const addControl = (labelText, kind, initialValue) => {
+            const group = document.createElement('div');
+            group.className = 'form-group';
+            const label = document.createElement('label');
+            const id = `guidedMultiDay${kind}${index}`;
+            label.htmlFor = id;
+            label.textContent = labelText;
+            const control = document.createElement('select');
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = 'Choose time';
+            control.appendChild(placeholder);
+            multiDayTimeOptions().forEach(option => {
+                const item = document.createElement('option');
+                item.value = option.value;
+                item.textContent = option.label;
+                control.appendChild(item);
+            });
+            control.value = initialValue || '';
+            control.id = id;
+            control.classList.add('form-control');
+            control.addEventListener('change', () => refreshMultiDayRows(true), { signal: lifecycle.signal });
+            group.append(label, control);
+            return { group, control };
+        };
+        const dateControl = document.createElement('input');
+        dateControl.type = 'hidden';
+        dateControl.id = `guidedMultiDayDate${index}`;
+        dateControl.value = session.work_date || '';
+        dateControl.dataset.sessionDate = '';
+        const startControl = addControl('Shift starts', 'Start', session.start_time?.slice(0, 5));
+        const endControl = addControl('Shift ends', 'End', session.end_time?.slice(0, 5));
+        controls.append(startControl.group, endControl.group);
+        row.append(dateControl, head, controls);
+        rows.appendChild(row);
+    }
+
+    function setMultiDayDates(dateKeys, statusMessage = '') {
+        const rowsContainer = document.getElementById('guidedMultiDayRows');
+        if (!rowsContainer) return;
+        const previousSessions = new Map(multiDayRows().map(row => {
+            const date = row.querySelector('[data-session-date]')?.value || '';
+            const [start, end] = row.querySelectorAll('select');
+            return [date, { work_date: date, start_time: start?.value || '', end_time: end?.value || '' }];
+        }));
+        const dates = Array.from(new Set(dateKeys))
+            .filter(date => date >= manilaTomorrow())
+            .sort()
+            .slice(0, 7);
+        rowsContainer.replaceChildren();
+        dates.forEach(date => createMultiDayRow(previousSessions.get(date) || { work_date: date }));
+        multiDayConflicts = new Set(Array.from(multiDayConflicts).filter(date => dates.includes(date)));
+        const status = document.getElementById('guidedMultiDayCalendarStatus');
+        if (status) status.textContent = statusMessage || 'Select at least two future work dates.';
+        refreshMultiDayRows(true);
+    }
+
+    function toggleMultiDayDate(dateKey) {
+        const dates = selectedMultiDayDates();
+        const status = document.getElementById('guidedMultiDayCalendarStatus');
+        if (dates.includes(dateKey)) {
+            if (dates.length <= 2) {
+                if (status) status.textContent = 'Keep at least two dates selected. Use Reset to clear the schedule.';
+                return;
+            }
+            multiDayConflicts.delete(dateKey);
+            setMultiDayDates(dates.filter(date => date !== dateKey), `${formatCalendarDate(dateKey)} removed from the schedule.`);
+            return;
+        }
+        if (dates.length >= 7) {
+            if (status) status.textContent = 'A project can include no more than seven work dates.';
+            return;
+        }
+        setMultiDayDates([...dates, dateKey], `${formatCalendarDate(dateKey)} added. Set its daily shift on the right.`);
+    }
+
+    function readMultiDaySessions() {
+        const rows = multiDayRows();
+        const sessions = [];
+        let error = '';
+        let errorControl = null;
+        const dates = new Set();
+        for (const row of rows) {
+            const date = row.querySelector('[data-session-date]');
+            const selects = row.querySelectorAll('select');
+            const start = selects[0];
+            const end = selects[1];
+            const dateValue = date?.value || '';
+            const startValue = start?.value || '';
+            const endValue = end?.value || '';
+            if (!dateValue || !startValue || !endValue) {
+                if (!error) {
+                    error = 'Set a start and end time for every selected work date.';
+                    errorControl = !startValue ? start : end;
+                }
+                continue;
+            }
+            if (dateValue < manilaTomorrow()) {
+                error = 'Choose a future date for every work session.';
+                errorControl = null;
+            } else if (dates.has(dateValue)) {
+                error = 'Choose each work date only once.';
+                errorControl = null;
+            } else {
+                dates.add(dateValue);
+            }
+            const [startHour, startMinute] = startValue.split(':').map(Number);
+            const [endHour, endMinute] = endValue.split(':').map(Number);
+            const durationMinutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
+            if (!error && (durationMinutes < 60 || durationMinutes > 720)) {
+                error = 'Each work day must be between 1 and 12 hours.';
+                errorControl = end;
+            }
+            sessions.push({
+                work_date: dateValue,
+                start_time: `${startValue}:00`,
+                end_time: `${endValue}:00`,
+                duration_minutes: durationMinutes,
+            });
+        }
+        if (!error && (rows.length < 2 || rows.length > 7)) {
+            error = 'Choose between 2 and 7 work dates.';
+        }
+        sessions.sort((a, b) => a.work_date.localeCompare(b.work_date));
+        return { sessions, error, errorControl };
+    }
+
+    function normalizeMultiDaySessions(sessions) {
+        if (!Array.isArray(sessions)) return [];
+        return sessions.map(session => ({
+            work_date: String(session?.work_date || ''),
+            start_time: String(session?.start_time || '').slice(0, 8),
+            end_time: String(session?.end_time || '').slice(0, 8),
+        })).sort((first, second) => first.work_date.localeCompare(second.work_date));
+    }
+
+    function validateCommittedMultiDaySessions(sessions) {
+        const normalized = normalizeMultiDaySessions(sessions);
+        if (normalized.length < 2 || normalized.length > 7) {
+            return { sessions: [], error: 'Choose between 2 and 7 work dates.' };
+        }
+
+        const seenDates = new Set();
+        for (const session of normalized) {
+            const date = session.work_date;
+            const dateParts = date.split('-').map(Number);
+            const isValidDate = /^\d{4}-\d{2}-\d{2}$/.test(date)
+                && dateKeyFromUtc(new Date(Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2]))) === date;
+            const startMatch = /^([01]\d|2[0-3]):([0-5]\d)(?::00)?$/.exec(session.start_time);
+            const endMatch = /^([01]\d|2[0-3]):([0-5]\d)(?::00)?$/.exec(session.end_time);
+            if (!isValidDate || date < manilaTomorrow()) {
+                return { sessions: [], error: 'Choose a future date for every work session.' };
+            }
+            if (seenDates.has(date)) {
+                return { sessions: [], error: 'Choose each work date only once.' };
+            }
+            seenDates.add(date);
+            if (!startMatch || !endMatch || Number(startMatch[2]) % 30 !== 0 || Number(endMatch[2]) % 30 !== 0) {
+                return { sessions: [], error: 'Choose start and end times on a 30-minute boundary.' };
+            }
+            const startMinutes = Number(startMatch[1]) * 60 + Number(startMatch[2]);
+            const endMinutes = Number(endMatch[1]) * 60 + Number(endMatch[2]);
+            const durationMinutes = endMinutes - startMinutes;
+            if (durationMinutes < 60 || durationMinutes > 720) {
+                return { sessions: [], error: 'Each work day must be between 1 and 12 hours.' };
+            }
+        }
+        return { sessions: normalized, error: '' };
+    }
+
+    function readCommittedMultiDaySessions() {
+        let sessions = discoveryState.schedule.multiDaySessions;
+        if (!Array.isArray(sessions) || !sessions.length) {
+            const hiddenValue = document.getElementById('guidedMultiDaySessionsInput')?.value || '';
+            try {
+                sessions = hiddenValue ? JSON.parse(hiddenValue) : [];
+            } catch {
+                sessions = [];
+            }
+        }
+        return validateCommittedMultiDaySessions(sessions);
+    }
+
+    function currentMultiDaySessionsMatchCommitted() {
+        const current = readMultiDaySessions();
+        const committed = readCommittedMultiDaySessions();
+        return !current.error
+            && !committed.error
+            && JSON.stringify(normalizeMultiDaySessions(current.sessions)) === JSON.stringify(committed.sessions);
+    }
+
+    function getCurrentCommittedMultiDaySessions() {
+        const current = readMultiDaySessions();
+        if (current.error) return current;
+        const committed = readCommittedMultiDaySessions();
+        if (committed.error) {
+            return { sessions: [], error: 'Apply your multi-day schedule before continuing.', errorControl: null };
+        }
+        if (JSON.stringify(normalizeMultiDaySessions(current.sessions)) !== JSON.stringify(committed.sessions)) {
+            return { sessions: [], error: 'Apply your multi-day schedule before continuing.', errorControl: null };
+        }
+        return {
+            sessions: sessionsWithDurations(committed.sessions),
+            payload: committed.sessions,
+            error: '',
+            errorControl: null,
+        };
+    }
+
+    function sessionsWithDurations(sessions) {
+        return normalizeMultiDaySessions(sessions).map(session => {
+            const [startHour, startMinute] = session.start_time.split(':').map(Number);
+            const [endHour, endMinute] = session.end_time.split(':').map(Number);
+            return {
+                ...session,
+                duration_minutes: (endHour * 60 + endMinute) - (startHour * 60 + startMinute),
+            };
+        });
+    }
+
+    function refreshMultiDayRows(revalidate = false) {
+        const rowContainer = document.getElementById('guidedMultiDayRows');
+        const rows = multiDayRows().sort((first, second) => {
+            const firstDate = first.querySelector('[data-session-date]')?.value || '9999-12-31';
+            const secondDate = second.querySelector('[data-session-date]')?.value || '9999-12-31';
+            return firstDate.localeCompare(secondDate);
+        });
+        rows.forEach(row => rowContainer?.appendChild(row));
+        const addButton = document.getElementById('btnAddMultiDaySession');
+        const summary = document.getElementById('guidedMultiDaySummary');
+        const hidden = document.getElementById('guidedMultiDaySessionsInput');
+        let totalMinutes = 0;
+        rows.forEach((row, index) => {
+            const date = row.querySelector('[data-session-date]');
+            const dateValue = date?.value || '';
+            row.querySelector('[data-day-label]').textContent = `Day ${index + 1}`;
+            row.querySelector('[data-day-date]').textContent = formatCalendarDate(dateValue);
+            row.querySelector('[data-day-date]').dateTime = dateValue;
+            const removeButton = row.querySelector('.guided-multiday-remove');
+            removeButton.disabled = rows.length <= 2;
+            removeButton.setAttribute('aria-label', `Remove Day ${index + 1} (${formatCalendarDate(dateValue)})`);
+            removeButton.title = `Remove Day ${index + 1}`;
+            const [start, end] = row.querySelectorAll('select');
+            const startMinutes = start.value ? start.value.split(':').reduce((n, part) => n * 60 + Number(part), 0) : 0;
+            const endMinutes = end.value ? end.value.split(':').reduce((n, part) => n * 60 + Number(part), 0) : 0;
+            const duration = endMinutes - startMinutes;
+            const badge = row.querySelector('[data-hours-badge]');
+            badge.textContent = duration > 0 ? `${(duration / 60).toFixed(1)} hrs` : 'Set shift';
+            if (duration > 0) totalMinutes += duration;
+            row.classList.toggle('is-conflict', multiDayConflicts.has(dateValue));
+            row.classList.remove('is-invalid');
+            [start, end].forEach(field => field?.removeAttribute('aria-invalid'));
+        });
+        if (addButton) addButton.disabled = rows.length >= 7;
+        if (summary) summary.textContent = `${rows.length} of 7 Days Selected - ${(totalMinutes / 60).toFixed(1)} Total Hours`;
+        updateSchedulePickerSummary();
+        updateStep2ScheduleContext();
+        const parsed = readMultiDaySessions();
+        const committed = readCommittedMultiDaySessions();
+        const isCommitted = !parsed.error
+            && !committed.error
+            && JSON.stringify(normalizeMultiDaySessions(parsed.sessions)) === JSON.stringify(committed.sessions);
+        if (hidden) {
+            hidden.value = isCommitted ? JSON.stringify(committed.sessions) : '';
+            hidden.disabled = document.getElementById('step2SchedulingMode')?.value !== 'multi_day' || !isCommitted;
+        }
+        renderMultiDayCalendar();
+        if (document.getElementById('step2SchedulingMode')?.value === 'multi_day') {
+            syncPreferredAt();
+            if (revalidate && selectedWorker) revalidateStep2Schedule();
+        }
+    }
+
+    function highlightMultiDayConflicts(conflicts) {
+        multiDayConflicts = new Set((Array.isArray(conflicts) ? conflicts : []).map(item => item.work_date));
+        multiDayRows().forEach(row => {
+            const date = row.querySelector('[data-session-date]');
+            const isConflict = multiDayConflicts.has(date?.value);
+            row.classList.toggle('is-conflict', isConflict);
+        });
+        renderMultiDayCalendar();
+    }
+
+    function syncPreferredAt() {
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        const prefInput = document.getElementById('guidedPreferredAtInput');
+        const requestedAt = document.getElementById('guidedRequestedAtInput');
+        if (mode === 'multi_day') {
+            if (prefInput) { prefInput.value = ''; prefInput.disabled = true; }
+            if (requestedAt) { requestedAt.value = ''; requestedAt.disabled = true; }
+            return;
+        }
+        if (prefInput) prefInput.disabled = false;
+        if (requestedAt) requestedAt.disabled = false;
+        const d = document.getElementById('step2DatePicker')?.value || '';
+        const t = document.getElementById('step2SlotPicker')?.value || '';
+        if (prefInput) prefInput.value = d && t ? `${d} ${t}:00` : '';
     }
 
     function resetScheduleSuggestions(message = '') {
@@ -496,6 +1128,7 @@ window.FixItDiscoveryMount = function () {
         const date = document.getElementById('step2DatePicker');
         const slot = document.getElementById('step2SlotPicker');
         if (date) date.value = '';
+        syncDatePickerTrigger('step2DatePicker');
         if (slot) slot.value = '';
         const preferredAt = document.getElementById('guidedPreferredAtInput');
         const requestedAt = document.getElementById('guidedRequestedAtInput');
@@ -516,27 +1149,255 @@ window.FixItDiscoveryMount = function () {
         }
     }
 
+    function formatScheduleClock(value) {
+        if (!value) return '';
+        const [hour, minute] = value.split(':').map(Number);
+        if (!Number.isFinite(hour) || !Number.isFinite(minute)) return '';
+        return new Intl.DateTimeFormat('en-US', {
+            hour: 'numeric', minute: '2-digit', timeZone: 'UTC',
+        }).format(new Date(Date.UTC(2020, 0, 1, hour, minute)));
+    }
+
+    function updateSchedulePickerSummary() {
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        const summary = document.getElementById('schedulePickerSummary');
+        const dates = document.getElementById('schedulePickerDates');
+        if (!summary || !dates) return;
+
+        if (mode === 'multi_day') {
+            const multiSummary = document.getElementById('guidedMultiDaySummary')?.textContent || '0 of 7 Days Selected - 0.0 Total Hours';
+            summary.textContent = multiSummary.replace(' of 7 Days Selected', ' Days Selected').replace(' - ', ' · ');
+            const sessions = multiDayRows()
+                .sort((first, second) => (first.querySelector('[data-session-date]')?.value || '').localeCompare(second.querySelector('[data-session-date]')?.value || ''))
+                .map((row, index) => {
+                    const date = row.querySelector('[data-session-date]')?.value || '';
+                    const [start, end] = row.querySelectorAll('select');
+                    const shift = start?.value && end?.value ? ` · ${formatScheduleClock(start.value)}–${formatScheduleClock(end.value)}` : '';
+                    return date ? `Day ${index + 1} · ${formatCalendarDate(date)}${shift}` : '';
+                })
+                .filter(Boolean);
+            dates.textContent = sessions.length ? sessions.join('  |  ') : 'Select 2 to 7 future work dates.';
+            return;
+        }
+
+        if (mode === 'specific') {
+            const date = document.getElementById('step2DatePicker')?.value || '';
+            const slot = document.getElementById('step2SlotPicker')?.value || '';
+            summary.textContent = 'Specific Date & Time';
+            dates.textContent = date
+                ? `${formatCalendarDate(date)}${slot ? ` · ${formatScheduleClock(slot)}` : ' · Choose a start time.'}`
+                : 'Choose a date and 30-minute start time.';
+            return;
+        }
+
+        if (mode === 'preferred_period') {
+            const date = document.getElementById('step2PreferredDate')?.value || '';
+            const period = document.getElementById('step2PreferredPeriod');
+            summary.textContent = 'Flexible Schedule';
+            dates.textContent = date
+                ? `${formatCalendarDate(date)} · ${period?.selectedOptions?.[0]?.textContent?.trim() || 'Any time'}`
+                : 'Choose a preferred date and time of day.';
+            return;
+        }
+
+        summary.textContent = mode === 'next_available' ? 'Earliest Available' : 'Choose a schedule to continue';
+        dates.textContent = mode === 'next_available'
+            ? 'Find the soonest open slot; no appointment is reserved yet.'
+            : 'Your selected dates and times will appear here.';
+    }
+
+    function updateStep2ScheduleContext() {
+        const chip = document.getElementById('fxSummaryScheduleChip');
+        if (!chip) return;
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        if (!mode) {
+            chip.hidden = true;
+            chip.textContent = '';
+            return;
+        }
+
+        chip.hidden = false;
+        if (mode === 'multi_day') {
+            const result = readCommittedMultiDaySessions();
+            if (result.error || !currentMultiDaySessionsMatchCommitted()) {
+                chip.textContent = 'Multi-Day Project: Apply your schedule';
+                return;
+            }
+            const totalMinutes = sessionsWithDurations(result.sessions)
+                .reduce((total, session) => total + session.duration_minutes, 0);
+            chip.textContent = `Multi-Day Project: ${result.sessions.length} Days (${(totalMinutes / 60).toFixed(1)} hrs)`;
+            return;
+        }
+
+        const labels = {
+            specific: 'Specific Date & Time',
+            preferred_period: 'Flexible Schedule',
+            next_available: 'Earliest Available',
+        };
+        chip.textContent = labels[mode] || 'Schedule selected';
+    }
+
+    function openSchedulePicker(message = '', focusTarget = null) {
+        const dialog = document.getElementById('schedulePickerModal');
+        const error = document.getElementById('schedulePickerError');
+        if (error) {
+            error.textContent = message;
+            error.hidden = !message;
+        }
+        if (!dialog) return;
+        if (!dialog.open) dialog.showModal();
+        requestAnimationFrame(() => {
+            const mode = document.getElementById('step2SchedulingMode')?.value || '';
+            const defaultTarget = mode === 'multi_day'
+                ? document.querySelector('#guidedMultiDayCalendar .fx-calendar-day:not(:disabled)') || document.getElementById('btnAddMultiDaySession')
+                : mode === 'preferred_period'
+                    ? document.getElementById('step2PreferredDateTrigger')
+                    : mode === 'specific'
+                        ? document.getElementById('step2DatePickerTrigger')
+                        : document.querySelector('[data-schedule-picker-mode="next_available"]');
+            (focusTarget || defaultTarget || document.getElementById('schedulePickerApply'))?.focus?.();
+        });
+    }
+
+    function closeSchedulePicker(returnFocus = false) {
+        const dialog = document.getElementById('schedulePickerModal');
+        if (dialog?.open) dialog.close();
+        if (returnFocus) document.getElementById('schedulePickerTrigger')?.focus();
+    }
+
+    function showSchedulePickerError(message, focusTarget = null) {
+        openSchedulePicker(message, focusTarget);
+    }
+
+    function syncSpecificDiscoveryInputs() {
+        const date = document.getElementById('step2DatePicker');
+        const slot = document.getElementById('step2SlotPicker');
+        const discoveryDate = document.getElementById('discoveryDateInput');
+        const discoverySlot = document.getElementById('discoverySlotInput');
+        if (discoveryDate && date) {
+            discoveryDate.value = date.value;
+            syncDatePickerTrigger('discoveryDateInput');
+        }
+        if (discoverySlot && slot) discoverySlot.value = slot.value;
+        updateSchedulePickerSummary();
+    }
+
+    function applySchedulePicker() {
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        const modeField = document.getElementById('step2SchedulingMode');
+        const specificDate = document.getElementById('step2DatePicker');
+        const specificSlot = document.getElementById('step2SlotPicker');
+        const preferredDate = document.getElementById('step2PreferredDate');
+        let error = '';
+        let focusTarget = null;
+
+        if (!mode) {
+            error = 'Choose a scheduling preference.';
+            focusTarget = document.querySelector('[data-schedule-picker-mode="specific"]');
+        } else if (mode === 'specific') {
+            if (!specificDate?.value || specificDate.value < manilaToday()) {
+                error = 'Choose a current or future appointment date.';
+                focusTarget = document.getElementById('step2DatePickerTrigger');
+            } else if (!specificSlot?.value) {
+                error = 'Choose a 30-minute start time.';
+                focusTarget = specificSlot;
+            }
+        } else if (mode === 'preferred_period' && (!preferredDate?.value || preferredDate.value < manilaToday())) {
+            error = 'Choose a current or future date for your flexible appointment.';
+            focusTarget = document.getElementById('step2PreferredDateTrigger');
+        } else if (mode === 'multi_day') {
+            const parsed = readMultiDaySessions();
+            const validated = parsed.error
+                ? { sessions: [], error: parsed.error }
+                : validateCommittedMultiDaySessions(parsed.sessions);
+            if (validated.error) {
+                error = validated.error;
+                focusTarget = parsed.errorControl;
+                parsed.errorControl?.setAttribute('aria-invalid', 'true');
+                parsed.errorControl?.closest('[data-multiday-row]')?.classList.add('is-invalid');
+            } else {
+                discoveryState.schedule.multiDaySessions = validated.sessions;
+                const sessionsInput = document.getElementById('guidedMultiDaySessionsInput');
+                if (sessionsInput) {
+                    sessionsInput.disabled = false;
+                    sessionsInput.value = JSON.stringify(validated.sessions);
+                }
+            }
+        }
+
+        if (error) {
+            showSchedulePickerError(error, focusTarget);
+            return;
+        }
+
+        if (modeField) modeField.value = mode;
+        if (mode === 'multi_day') {
+            discoveryState.schedule.mode = 'multi_day';
+            document.querySelectorAll('input[name="visible_scheduling_mode"]').forEach(radio => {
+                radio.checked = radio.value === 'multi_day';
+            });
+        }
+        syncSchedulingMode();
+        if (mode === 'specific') {
+            syncSpecificDiscoveryInputs();
+        }
+
+        const errorBox = document.getElementById('schedulePickerError');
+        if (errorBox) { errorBox.hidden = true; errorBox.textContent = ''; }
+        syncPreferredAt();
+        syncRequestedAtFromSelection();
+        updateSchedulePickerSummary();
+        updateStep2ScheduleContext();
+        closeSchedulePicker(true);
+    }
+
     function syncSchedulingMode(clearSelection = false) {
         const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        discoveryState.schedule.mode = mode;
         document.querySelectorAll('input[name="visible_scheduling_mode"]').forEach(radio => { radio.checked = radio.value === mode; });
+        document.querySelectorAll('[data-schedule-picker-mode]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.schedulePickerMode === mode));
+        });
         const preferredFields = document.getElementById('step2PreferredPeriodFields');
         const preferredDate = document.getElementById('step2PreferredDate');
+        const preferredDateTrigger = document.getElementById('step2PreferredDateTrigger');
         const preferredPeriod = document.getElementById('step2PreferredPeriod');
         const date = document.getElementById('step2DatePicker');
+        const dateTrigger = document.getElementById('step2DatePickerTrigger');
         const slot = document.getElementById('step2SlotPicker');
         const help = document.getElementById('step2SchedulingHelp');
         const specificRow = document.getElementById('step2SpecificDateTimeRow');
+        const multiDayFields = document.getElementById('step2MultiDayFields');
+        const multiDayInput = document.getElementById('guidedMultiDaySessionsInput');
+        const multiDayButton = document.getElementById('btnFindAppointmentSuggestions');
         const flexible = mode !== 'specific';
 
-        document.getElementById('discoveryDateInput')?.closest('.filter-item-wrap')?.toggleAttribute('hidden', mode !== 'specific');
-        document.getElementById('discoverySlotInput')?.closest('.filter-item-wrap')?.toggleAttribute('hidden', mode !== 'specific');
+        document.getElementById('discoveryDateInput')?.closest('.filter-item-wrap')?.setAttribute('hidden', '');
+        document.getElementById('discoverySlotInput')?.closest('.filter-item-wrap')?.setAttribute('hidden', '');
 
         if (specificRow) specificRow.hidden = mode !== 'specific';
         if (preferredFields) preferredFields.hidden = mode !== 'preferred_period';
+        if (multiDayFields) multiDayFields.hidden = mode !== 'multi_day';
+        const soonestHelp = document.getElementById('schedulePickerSoonestHelp');
+        if (soonestHelp) soonestHelp.hidden = mode !== 'next_available';
+        if (multiDayInput) {
+            const matchesCommitted = currentMultiDaySessionsMatchCommitted();
+            multiDayInput.disabled = mode !== 'multi_day' || !matchesCommitted;
+            if (mode === 'multi_day' && matchesCommitted) {
+                multiDayInput.value = JSON.stringify(readCommittedMultiDaySessions().sessions);
+            } else if (mode !== 'multi_day') {
+                multiDayInput.value = '';
+            }
+        }
+        if (multiDayButton) multiDayButton.hidden = mode === 'multi_day';
         if (preferredDate) preferredDate.disabled = mode !== 'preferred_period';
         if (preferredPeriod) preferredPeriod.disabled = mode !== 'preferred_period';
         if (date) date.disabled = flexible;
         if (slot) slot.disabled = flexible;
+        if (preferredDateTrigger) preferredDateTrigger.disabled = mode !== 'preferred_period';
+        if (dateTrigger) dateTrigger.disabled = flexible;
+        if (preferredDateTrigger?.disabled) closeDatePicker('step2PreferredDate');
+        if (dateTrigger?.disabled) closeDatePicker('step2DatePicker');
         if (help) {
             help.textContent = !mode
                 ? 'Choose how you would like to schedule. Your preference is not a reservation.'
@@ -544,17 +1405,23 @@ window.FixItDiscoveryMount = function () {
                     ? 'Choose a preferred date and 30-minute start time. We’ll check the worker’s full appointment availability.'
                     : mode === 'preferred_period'
                         ? 'Choose your preferred date and time of day, then review the suggested appointment times.'
-                        : 'Automatically finds the soonest open slot (as early as 1 hour from now for online workers). No appointment is reserved until you accept a quotation.';
-        }
-        if (mode !== 'preferred_period') {
-            if (preferredDate) preferredDate.value = '';
-            if (preferredPeriod) preferredPeriod.value = 'anytime';
+                        : mode === 'multi_day'
+                            ? 'Set 2 to 7 separate future work dates and daily shifts. Availability is checked for every session.'
+                            : 'Automatically finds the soonest open slot (as early as 1 hour from now for online workers). No appointment is reserved until you accept a quotation.';
         }
         syncRequestedAtFromSelection();
+        syncPreferredAt();
         if (clearSelection) resetScheduleSuggestions();
         if (clearSelection && mode === 'next_available' && selectedWorker) {
             findAppointmentSuggestions();
         }
+        if (clearSelection && mode === 'multi_day' && selectedWorker) {
+            refreshMultiDayRows();
+            revalidateStep2Schedule();
+        }
+        if (preferredDate) syncDatePickerTrigger('step2PreferredDate');
+        updateSchedulePickerSummary();
+        updateStep2ScheduleContext();
     }
 
     function selectSuggestedAppointment(suggestion, buttons) {
@@ -563,6 +1430,7 @@ window.FixItDiscoveryMount = function () {
         const slot = document.getElementById('step2SlotPicker');
         if (!date || !slot || parts.length !== 2) return;
         date.value = parts[0];
+        syncDatePickerTrigger('step2DatePicker');
         slot.value = parts[1].slice(0, 5);
         selectedSuggestionKind = suggestion.kind || '';
         syncPreferredAt();
@@ -585,12 +1453,16 @@ window.FixItDiscoveryMount = function () {
         const list = document.getElementById('step2AppointmentSuggestions');
         const button = document.getElementById('btnFindAppointmentSuggestions');
         if (!selectedWorker || !list) return;
+        if (mode === 'multi_day') {
+            await revalidateStep2Schedule();
+            return;
+        }
         if (mode === 'specific' && (!date || !slot)) {
-            showStep2Error('Choose the specific date and time you prefer before searching.', document.getElementById(!date ? 'step2DatePicker' : 'step2SlotPicker'));
+            showSchedulePickerError('Choose the specific date and time you prefer before searching.', document.getElementById(!date ? 'step2DatePickerTrigger' : 'step2SlotPicker'));
             return;
         }
         if (mode === 'preferred_period' && !preferredDate) {
-            showStep2Error('Choose a preferred date before searching.', document.getElementById('step2PreferredDate'));
+            showSchedulePickerError('Choose a preferred date before searching.', document.getElementById('step2PreferredDateTrigger'));
             return;
         }
 
@@ -729,7 +1601,10 @@ window.FixItDiscoveryMount = function () {
         const s1 = document.getElementById('discoverySlotInput')?.value || '';
         const d2 = document.getElementById('step2DatePicker');
         const s2 = document.getElementById('step2SlotPicker');
-        if (d2 && d1) d2.value = d1;
+        if (d2 && d1) {
+            d2.value = d1;
+            syncDatePickerTrigger('step2DatePicker');
+        }
         if (s2 && s1) s2.value = s1;
         syncSchedulingMode();
         const mode = document.getElementById('step2SchedulingMode')?.value || '';
@@ -800,9 +1675,102 @@ window.FixItDiscoveryMount = function () {
         const workerId = selectedWorker?.id;
         syncPreferredAt();
         if (!selectedWorker) return;
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        const notice = document.getElementById('step2RevalidateNotice');
+        if (mode === 'multi_day') {
+            step2Eligible = false;
+            if (nextWorkerAction) nextWorkerAction.disabled = true;
+            const availability = document.getElementById('step2MultiDayAvailability');
+            const parsed = getCurrentCommittedMultiDaySessions();
+            const hidden = document.getElementById('guidedMultiDaySessionsInput');
+            if (hidden) {
+                hidden.value = parsed.error ? '' : JSON.stringify(parsed.payload);
+                hidden.disabled = Boolean(parsed.error);
+            }
+            if (parsed.error) {
+                highlightMultiDayConflicts([]);
+                if (availability) {
+                    availability.className = 'alert alert-danger guided-multiday-availability';
+                    availability.hidden = false;
+                    availability.textContent = parsed.error;
+                }
+                if (notice) {
+                    notice.classList.replace('alert-info', 'alert-danger');
+                    notice.hidden = false;
+                    notice.textContent = parsed.error;
+                }
+                return;
+            }
+
+            const body = new URLSearchParams({
+                worker_id: String(selectedWorker.id),
+                services: selectedServiceIds().join(','),
+                sessions: JSON.stringify(parsed.payload),
+            });
+            if (availability) {
+                availability.className = 'alert alert-info guided-multiday-availability';
+                availability.hidden = false;
+                availability.textContent = 'Checking this worker across every selected work date…';
+            }
+            if (notice) {
+                notice.classList.replace('alert-danger', 'alert-info');
+                notice.hidden = false;
+                notice.textContent = 'Checking worker eligibility across all work dates…';
+            }
+            try {
+                const response = await fetch(submitForm?.dataset.multidayAvailabilityUrl || '', {
+                    method: 'POST',
+                    body,
+                    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+                    signal: lifecycle.signal,
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!active || sequence !== eligibilitySequence || workerId !== selectedWorker?.id) return;
+                highlightMultiDayConflicts(data.conflicts);
+                if (!response.ok || !data.available) {
+                    const message = data.error || 'This worker is not available across all selected work dates.';
+                    if (availability) {
+                        availability.className = 'alert alert-danger guided-multiday-availability';
+                        availability.hidden = false;
+                        availability.textContent = message;
+                    }
+                    if (notice) {
+                        notice.classList.replace('alert-info', 'alert-danger');
+                        notice.hidden = false;
+                        notice.textContent = message;
+                    }
+                    return;
+                }
+                step2Eligible = true;
+                if (nextWorkerAction) nextWorkerAction.disabled = false;
+                const message = `${selectedWorker.name} is available for all ${data.total_days} work dates (${Number(data.total_hours).toFixed(1)} total hours).`;
+                if (availability) {
+                    availability.className = 'alert alert-info guided-multiday-availability';
+                    availability.hidden = false;
+                    availability.textContent = message;
+                }
+                if (notice) {
+                    notice.classList.replace('alert-danger', 'alert-info');
+                    notice.hidden = false;
+                    notice.textContent = message;
+                }
+            } catch (error) {
+                if (!active || sequence !== eligibilitySequence) return;
+                if (notice) {
+                    notice.classList.replace('alert-info', 'alert-danger');
+                    notice.hidden = false;
+                    notice.textContent = 'Could not verify every work date. Check your connection and try again.';
+                }
+                if (availability) {
+                    availability.className = 'alert alert-danger guided-multiday-availability';
+                    availability.hidden = false;
+                    availability.textContent = 'Availability could not be checked. Try again.';
+                }
+            }
+            return;
+        }
         const d = document.getElementById('step2DatePicker')?.value || '';
         const t = document.getElementById('step2SlotPicker')?.value || '';
-        const notice = document.getElementById('step2RevalidateNotice');
         step2Eligible = false;
         if (nextWorkerAction) nextWorkerAction.disabled = true;
         if (!d || !t) return;
@@ -912,17 +1880,44 @@ window.FixItDiscoveryMount = function () {
             const recType = document.getElementById('step2RecipientType')?.value === 'adult'
                 ? `${document.getElementById('step2RecipientName')?.value || 'Someone else'} (${document.getElementById('step2RecipientPhone')?.value || ''})`
                 : 'Myself';
-            const preference = mode === 'specific'
+            const committedSessions = mode === 'multi_day'
+                ? sessionsWithDurations(readCommittedMultiDaySessions().sessions)
+                : [];
+            const preference = mode === 'multi_day'
+                ? `Preference: multi-day project (${committedSessions.length} work dates)`
+                : mode === 'specific'
                 ? `Preference: specific date and time (${appointmentLabel(document.getElementById('guidedRequestedAtInput')?.value || pref)})`
                 : mode === 'preferred_period'
                     ? `Preference: ${preferredDate}, ${preferredPeriod.toLowerCase()}`
                     : 'Preference: next available appointment';
-            [
-                preference,
-                `Proposed appointment (not reserved): ${appointmentLabel(pref)}${selectedSuggestionKind === 'alternative' ? ' (alternative)' : ''}`,
-                `Address: ${street}, ${landmark}, ${brgy}, Bacolod City`,
-                `Recipient: ${recType}`
-            ].forEach(txt => {
+            const lines = [preference];
+            if (mode === 'multi_day') {
+                const sessions = committedSessions;
+                const totalHours = sessions.reduce((sum, session) => sum + Number(session.duration_minutes || 0), 0) / 60;
+                const summary = document.createElement('p');
+                summary.style.margin = '0 0 .35rem';
+                summary.style.fontWeight = '700';
+                summary.textContent = `Multi-Day Project • ${sessions.length} Days (${totalHours.toFixed(1)} hrs total)`;
+                schedBox.appendChild(summary);
+                sessions.forEach((session, index) => {
+                    const date = new Date(`${session.work_date}T12:00:00+08:00`);
+                    const formattedDate = new Intl.DateTimeFormat('en-PH', {
+                        timeZone: 'Asia/Manila', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',
+                    }).format(date);
+                    const formatTime = value => new Intl.DateTimeFormat('en-PH', {
+                        timeZone: 'Asia/Manila', hour: 'numeric', minute: '2-digit',
+                    }).format(new Date(`1970-01-01T${value.slice(0, 5)}:00+08:00`));
+                    const line = document.createElement('p');
+                    line.style.margin = '0 0 .3rem';
+                    line.style.fontSize = '.86rem';
+                    line.textContent = `Day ${index + 1} · ${formattedDate} · ${formatTime(session.start_time)}–${formatTime(session.end_time)} · ${(session.duration_minutes / 60).toFixed(1)} hrs`;
+                    schedBox.appendChild(line);
+                });
+            } else {
+                lines.push(`Proposed appointment (not reserved): ${appointmentLabel(pref)}${selectedSuggestionKind === 'alternative' ? ' (alternative)' : ''}`);
+            }
+            lines.push(`Address: ${street}, ${landmark}, ${brgy}, Bacolod City`, `Recipient: ${recType}`);
+            lines.forEach(txt => {
                 const p = document.createElement('p');
                 p.style.margin = '0 0 .3rem';
                 p.style.fontSize = '.86rem';
@@ -1275,6 +2270,14 @@ window.FixItDiscoveryMount = function () {
             : mode === 'preferred_period' ? (document.getElementById('step2PreferredDate')?.value || '') : '';
         const t = mode === 'specific' ? (document.getElementById('discoverySlotInput')?.value || '') : '';
         params.set('scheduling_mode', mode);
+        if (mode === 'multi_day') {
+            const parsed = getCurrentCommittedMultiDaySessions();
+            if (parsed.error) {
+                showSchedulePickerError(parsed.error, parsed.errorControl || document.getElementById('schedulePickerApply'));
+                return;
+            }
+            params.set('sessions', JSON.stringify(parsed.payload));
+        }
         if (mode === 'preferred_period') params.set('preferred_period', document.getElementById('step2PreferredPeriod')?.value || 'anytime');
         if (d) params.set('date', d);
         if (t) params.set('slot', t);
@@ -1493,13 +2496,105 @@ window.FixItDiscoveryMount = function () {
     document.getElementById('btnBackToStep2')?.addEventListener('click', () => goToStep(2));
     document.getElementById('btnEditServiceDetails')?.addEventListener('click', () => goToStep(1));
 
-    document.getElementById('step2SchedulingMode')?.addEventListener('change', () => { syncSchedulingMode(true); relockStepsAfterStep1(); });
+    document.getElementById('btnAddMultiDaySession')?.addEventListener('click', () => {
+        let nextDate = document.querySelector('#guidedMultiDayCalendar .fx-calendar-day:not(:disabled):not([aria-pressed="true"])');
+        if (!nextDate && multiDayRows().length < 7) {
+            multiDayCalendarMonth = monthFromDateKey(manilaTomorrow());
+            renderMultiDayCalendar();
+            nextDate = document.querySelector('#guidedMultiDayCalendar .fx-calendar-day:not(:disabled):not([aria-pressed="true"])');
+        }
+        if (nextDate) nextDate.focus();
+        else {
+            const status = document.getElementById('guidedMultiDayCalendarStatus');
+            if (status) status.textContent = 'Choose a future date on the calendar to add it to the schedule.';
+        }
+    }, { signal: lifecycle.signal });
+    document.querySelectorAll('[data-multiday-preset]').forEach(button => {
+        button.addEventListener('click', () => {
+            const preset = button.dataset.multidayPreset;
+            if (preset === 'reset') {
+                multiDayConflicts.clear();
+                setMultiDayDates([], 'Dates cleared. Select at least two future work dates.');
+                return;
+            }
+            if (preset === 'back-to-back') {
+                const first = dateKeyToUtc(manilaToday());
+                first.setUTCDate(first.getUTCDate() + 1);
+                const second = new Date(first);
+                second.setUTCDate(second.getUTCDate() + 1);
+                setMultiDayDates(
+                    [dateKeyFromUtc(first), dateKeyFromUtc(second)],
+                    'Two consecutive work dates selected. Set each daily shift.',
+                );
+                multiDayCalendarMonth = monthFromDateKey(dateKeyFromUtc(first));
+                renderMultiDayCalendar();
+                return;
+            }
+            const dates = [];
+            const cursor = dateKeyToUtc(manilaToday());
+            while (dates.length < 3) {
+                cursor.setUTCDate(cursor.getUTCDate() + 1);
+                if ([1, 3, 5].includes(cursor.getUTCDay())) dates.push(dateKeyFromUtc(cursor));
+            }
+            setMultiDayDates(dates, 'Monday, Wednesday, and Friday dates selected. Set each daily shift.');
+            multiDayCalendarMonth = monthFromDateKey(dates[0]);
+            renderMultiDayCalendar();
+        }, { signal: lifecycle.signal });
+    });
+    document.getElementById('btnCopyMultiDayHours')?.addEventListener('click', () => {
+        const rows = multiDayRows();
+        if (!rows.length) return;
+        const [firstStart, firstEnd] = rows[0].querySelectorAll('select');
+        rows.slice(1).forEach(row => {
+            const [start, end] = row.querySelectorAll('select');
+            start.value = firstStart.value;
+            end.value = firstEnd.value;
+        });
+        refreshMultiDayRows(true);
+    }, { signal: lifecycle.signal });
+    initializeDatePickers();
+    refreshMultiDayRows();
+
+    const schedulePicker = document.getElementById('schedulePickerModal');
+    document.getElementById('schedulePickerTrigger')?.addEventListener('click', () => openSchedulePicker());
+    document.getElementById('schedulePickerClose')?.addEventListener('click', () => closeSchedulePicker(true));
+    document.getElementById('schedulePickerCancel')?.addEventListener('click', () => closeSchedulePicker(true));
+    document.getElementById('schedulePickerApply')?.addEventListener('click', applySchedulePicker);
+    schedulePicker?.addEventListener('cancel', event => {
+        event.preventDefault();
+        closeSchedulePicker(true);
+    });
+    schedulePicker?.addEventListener('click', event => {
+        if (event.target === schedulePicker) closeSchedulePicker(true);
+    });
+    document.querySelectorAll('[data-schedule-picker-mode]').forEach(button => {
+        button.addEventListener('click', () => {
+            const mode = document.getElementById('step2SchedulingMode');
+            if (!mode || mode.value === button.dataset.schedulePickerMode) return;
+            mode.value = button.dataset.schedulePickerMode;
+            mode.dispatchEvent(new Event('change', { bubbles: true }));
+        }, { signal: lifecycle.signal });
+    });
+    document.getElementById('step2SchedulingMode')?.addEventListener('change', () => {
+        const discoveryDate = document.getElementById('discoveryDateInput');
+        const discoverySlot = document.getElementById('discoverySlotInput');
+        if (discoveryDate) { discoveryDate.value = ''; syncDatePickerTrigger('discoveryDateInput'); }
+        if (discoverySlot) discoverySlot.value = '';
+        syncSchedulingMode(true);
+        relockStepsAfterStep1();
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        if (mode === 'preferred_period' || mode === 'specific' || mode === 'multi_day') openSchedulePicker();
+    });
     document.querySelectorAll('input[name="visible_scheduling_mode"]').forEach(radio => radio.addEventListener('change', () => {
         const mode = document.getElementById('step2SchedulingMode');
         if (mode && radio.checked) { mode.value = radio.value; mode.dispatchEvent(new Event('change', { bubbles: true })); }
     }));
     document.getElementById('step2PreferredDate')?.addEventListener('change', () => { resetScheduleSuggestions(); relockStepsAfterStep1(); });
-    document.getElementById('step2PreferredPeriod')?.addEventListener('change', () => { resetScheduleSuggestions(); relockStepsAfterStep1(); });
+    document.getElementById('step2PreferredPeriod')?.addEventListener('change', () => {
+        updateSchedulePickerSummary();
+        resetScheduleSuggestions();
+        relockStepsAfterStep1();
+    });
     ['step2Barangay', 'step2Street', 'step2Landmark'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', relockStepsAfterStep1);
     });
@@ -1555,14 +2650,17 @@ window.FixItDiscoveryMount = function () {
         if (list) { list.replaceChildren(); list.hidden = true; }
     };
     document.getElementById('step2DatePicker')?.addEventListener('change', () => {
+        syncSpecificDiscoveryInputs();
         syncPreferredAt();
         syncRequestedAtFromSelection();
         clearSuggestionChoices();
         revalidateStep2Schedule();
     });
     document.getElementById('step2SlotPicker')?.addEventListener('change', () => {
+        syncSpecificDiscoveryInputs();
         syncPreferredAt();
         syncRequestedAtFromSelection();
+        updateSchedulePickerSummary();
         clearSuggestionChoices();
         revalidateStep2Schedule();
     });
@@ -1584,8 +2682,16 @@ window.FixItDiscoveryMount = function () {
             if (currentStep !== 1) goToStep(1);
             const notice = document.getElementById('step1ValidationError');
             if (notice) { notice.hidden = false; notice.textContent = message; }
-            field?.focus?.();
-            field?.reportValidity?.();
+            const focusTarget = field?.classList?.contains('fx-calendar-source')
+                ? document.getElementById(`${field.id}Trigger`)
+                : field;
+            focusTarget?.focus?.();
+            focusTarget?.reportValidity?.();
+            return false;
+        };
+        const failSchedule = (message, focusTarget = null) => {
+            fail(message, null);
+            showSchedulePickerError(message, focusTarget);
             return false;
         };
         if (!selectedServiceIds().length) return fail('Choose at least one active specific service.', toggleDrawerBtn);
@@ -1599,13 +2705,24 @@ window.FixItDiscoveryMount = function () {
         }
         const modeField = document.getElementById('step2SchedulingMode');
         const mode = modeField?.value || '';
-        if (!mode) return fail('Choose a scheduling preference.', document.querySelector('input[name="visible_scheduling_mode"]'));
+        if (!mode) return failSchedule('Choose a scheduling preference.', document.querySelector('[data-schedule-picker-mode="specific"]'));
         if (mode === 'specific') {
-            if (!document.getElementById('discoveryDateInput')?.value) return fail('Choose your preferred date.', document.getElementById('discoveryDateInput'));
-            if (!document.getElementById('discoverySlotInput')?.value) return fail('Choose a 30-minute start time.', document.getElementById('discoverySlotInput'));
+            if (!document.getElementById('discoveryDateInput')?.value) return failSchedule('Choose your preferred date.', document.getElementById('step2DatePickerTrigger'));
+            if (!document.getElementById('discoverySlotInput')?.value) return failSchedule('Choose a 30-minute start time.', document.getElementById('step2SlotPicker'));
         }
         if (mode === 'preferred_period' && !document.getElementById('step2PreferredDate')?.value) {
-            return fail('Choose your preferred date for a flexible appointment.', document.getElementById('step2PreferredDate'));
+            return failSchedule('Choose your preferred date for a flexible appointment.', document.getElementById('step2PreferredDateTrigger'));
+        }
+        if (mode === 'multi_day') {
+            const parsed = getCurrentCommittedMultiDaySessions();
+            if (parsed.error) {
+                return failSchedule(parsed.error, parsed.errorControl || document.getElementById('schedulePickerApply'));
+            }
+            const sessionsInput = document.getElementById('guidedMultiDaySessionsInput');
+            if (sessionsInput) {
+                sessionsInput.disabled = false;
+                sessionsInput.value = JSON.stringify(parsed.payload);
+            }
         }
         const recipientModeField = document.getElementById('step2RecipientType');
         if (!recipientModeField?.value) return fail('Choose who will receive the service.', recipientModeField);
@@ -1642,8 +2759,29 @@ window.FixItDiscoveryMount = function () {
     function validateBookingDetails() {
         if (!validateServiceDetails()) return false;
         if (!selectedWorker || !step2Eligible) {
-            showStep2Error('Select an eligible worker and a feasible appointment before reviewing your request.', document.getElementById('btnFindAppointmentSuggestions'));
+            const mode = document.getElementById('step2SchedulingMode')?.value || '';
+            showStep2Error(
+                mode === 'multi_day'
+                    ? 'Select an eligible worker and wait for availability to be confirmed across all work dates.'
+                    : 'Select an eligible worker and a feasible appointment before reviewing your request.',
+                mode === 'multi_day' ? null : document.getElementById('btnFindAppointmentSuggestions'),
+            );
             return false;
+        }
+        const mode = document.getElementById('step2SchedulingMode')?.value || '';
+        if (mode === 'multi_day') {
+            const parsed = getCurrentCommittedMultiDaySessions();
+            if (parsed.error) {
+                showSchedulePickerError(parsed.error, parsed.errorControl || document.getElementById('schedulePickerApply'));
+                return false;
+            }
+            const sessionsInput = document.getElementById('guidedMultiDaySessionsInput');
+            if (sessionsInput) {
+                sessionsInput.disabled = false;
+                sessionsInput.value = JSON.stringify(parsed.payload);
+            }
+            syncPreferredAt();
+            return true;
         }
         syncPreferredAt();
         if (!document.getElementById('guidedPreferredAtInput')?.value) {

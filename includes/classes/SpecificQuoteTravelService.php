@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../booking_schedule.php';
 
 require_once __DIR__ . '/BookingPricing.php';
 require_once __DIR__ . '/TravelEligibility.php';
@@ -510,6 +511,7 @@ final class SpecificQuoteTravelService {
                 if ($upd->rowCount() !== 1) {
                     throw new DomainException('Request state changed; refresh and try again.', 409);
                 }
+                syncBookingWorkSessionStatus($this->p, $bookingId, 'cancelled');
                 $this->history($b, $uid, $role, 'cancelled', $reason);
                 if ($role === 'admin') {
                     recordAdminAudit($this->p, $uid, 'booking.cancelled', 'booking', $bookingId, $reason,
@@ -556,6 +558,7 @@ final class SpecificQuoteTravelService {
             if ($upd->rowCount() !== 1) {
                 throw new DomainException('Booking could not be cancelled; refresh and check status.', 409);
             }
+            syncBookingWorkSessionStatus($this->p, $bookingId, 'cancelled');
             $this->history($b, $uid, $role, 'cancelled', ($isLate ? 'Late pre-departure cancellation: ' : 'Early pre-departure cancellation: ') . $reason);
             if ($role === 'admin') {
                 recordAdminAudit($this->p, $uid, 'booking.cancelled', 'booking', $bookingId, $reason,
@@ -1275,6 +1278,7 @@ final class SpecificQuoteTravelService {
             if ($upd->rowCount() !== 1) {
                 throw new DomainException('Booking state changed; refresh and retry.', 409);
             }
+            syncBookingWorkSessionStatus($this->p, $bookingId, 'cancelled');
             $this->history($b, $uid, $role, 'cancelled', $prefix . ': ' . $reason);
             $recipients = $role === 'admin' ? [(int)$b['customer_id'], (int)$b['worker_id']] : [$role === 'worker' ? (int)$b['customer_id'] : (int)$b['worker_id']];
             foreach ($recipients as $recipient) {

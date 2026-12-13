@@ -2,6 +2,8 @@
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/classes/BookingPricing.php';
 require_once __DIR__ . '/../includes/classes/AppointmentValidator.php';
+require_once __DIR__ . '/../includes/booking_schedule.php';
+require_once __DIR__ . '/../includes/worker_calendar_events.php';
 requireLogin(ROLE_WORKER);
 $user = getCurrentUser();
 $pdo  = getDB();
@@ -212,7 +214,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['
 // ── Fetch bookings for calendar ─────────────────────────────
 $scopeSql = BookingPricing::serviceScopeSql('b', 'c');
 $stmt = $pdo->prepare("
-    SELECT b.id, b.booking_model, b.accepted_quotation_id,
+    SELECT b.id, b.booking_model, b.accepted_quotation_id, b.total_days, b.total_minutes,
+           b.service_barangay,
            EXISTS(SELECT 1 FROM booking_quotations bq WHERE bq.booking_id = b.id) AS has_quotations,
            b.scheduled_at, b.estimated_duration_hours, q.estimated_duration_minutes, b.status, {$scopeSql} AS cat_name, u.name AS customer_name
     FROM bookings b
@@ -223,30 +226,27 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$user['id']]);
 $bookings = $stmt->fetchAll();
-
-$events = [];
-$quotesEnabled = BookingPricing::specificQuoteEnabled($pdo);
-foreach ($bookings as $b) {
-    $color = match($b['status']) {
-      'pending', 'quotation_pending' => '#EA580C',
-        'completed'  => '#10b981',
-        'in_progress'=> '#f59e0b',
-        'arrived'    => '#f59e0b',
-        'accepted'   => '#3b82f6',
-        default      => '#8b5cf6',
-    };
-    $eventUrl = (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote')
-        ? BASE_URL . '/quotation_requests.php?id=' . (int)$b['id']
-        : BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$b['id'] . '#activeJobHandoffSection';
-    $events[] = [
-        'id'    => $b['id'],
-        'title' => $b['cat_name'] . ' — ' . $b['customer_name'],
-        'start' => date('Y-m-d\TH:i:s', strtotime($b['scheduled_at'])),
-        'end' => date('Y-m-d\TH:i:s', strtotime($b['scheduled_at']) + (int)round(BookingPricing::reservationHours($b) * 3600)),
-        'color' => $color,
-        'url'   => $eventUrl,
-    ];
+$bookingIds = array_values(array_unique(array_map(static fn(array $booking): int => (int)$booking['id'], $bookings)));
+$scheduleDataById = fetchBookingSessionSchedules($pdo, $bookingIds);
+$serviceNamesByBooking = [];
+if ($bookingIds) {
+    $servicePlaceholders = implode(',', array_fill(0, count($bookingIds), '?'));
+    $serviceQuery = $pdo->prepare("
+        SELECT booking_id, service_name_snapshot
+        FROM booking_requested_services
+        WHERE booking_id IN ({$servicePlaceholders})
+        ORDER BY booking_id, service_id
+    ");
+    $serviceQuery->execute($bookingIds);
+    foreach ($serviceQuery->fetchAll(PDO::FETCH_ASSOC) as $requestedService) {
+        $serviceNamesByBooking[(int)$requestedService['booking_id']][] = (string)$requestedService['service_name_snapshot'];
+    }
 }
+foreach ($bookings as &$booking) {
+    $booking['duration_minutes'] = (int)round(BookingPricing::reservationHours($booking) * 60);
+}
+unset($booking);
+$events = projectWorkerCalendarEvents($bookings, $scheduleDataById, $serviceNamesByBooking, BASE_URL);
 
 $pageTitle = 'My Schedule';
 $extraHead = '<link rel="stylesheet" href="' . e(BASE_URL) . '/assets/css/worker_phase3b.css?v=' . filemtime(__DIR__ . '/../assets/css/worker_phase3b.css') . '">';

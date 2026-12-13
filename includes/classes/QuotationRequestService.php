@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/../booking_schedule.php';
 require_once __DIR__.'/SpecificServiceDiscovery.php';
 require_once __DIR__.'/BookingService.php';
 require_once __DIR__.'/BookingCancellation.php';
@@ -132,6 +133,119 @@ final class QuotationRequestService {
             ],
         ];
     }
+    public static function calculateOfferExpiry(string $now, string $proposedAt, ?string $dayOneScheduledAt = null): string {
+        $timezone = new DateTimeZone('Asia/Manila');
+        $parse = static function (string $value, string $label) use ($timezone): DateTimeImmutable {
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $value, $timezone);
+            $errors = DateTimeImmutable::getLastErrors();
+            if (!$date || ($errors !== false && ($errors['warning_count'] || $errors['error_count']))
+                || $date->format('Y-m-d H:i:s') !== $value) {
+                throw new DomainException("Invalid quotation $label.");
+            }
+            return $date;
+        };
+        $createdAt = $parse($now, 'creation time');
+        $proposed = $parse($proposedAt, 'appointment time');
+        $expiresAt = min($createdAt->modify('+24 hours'), $proposed);
+        if ($dayOneScheduledAt !== null) {
+            $dayOne = $parse($dayOneScheduledAt, 'Day 1 schedule');
+            $dayOneExpiryLimit = $dayOne->modify('-1 second');
+            if ($dayOneExpiryLimit <= $createdAt) {
+                throw new DomainException('A multi-day quotation must be sent before the Day 1 scheduled start time.');
+            }
+            if ($expiresAt > $dayOneExpiryLimit) {
+                $expiresAt = $dayOneExpiryLimit;
+            }
+        }
+        if ($expiresAt <= $createdAt) {
+            throw new DomainException('The quotation must expire after it is created and before the proposed appointment.');
+        }
+        return $expiresAt->format('Y-m-d H:i:s');
+    }
+    private function assertMultiDayQuotationPlanSchema(): void {
+        $columns = ['multi_day_material_staging', 'multi_day_material_note', 'multi_day_milestones_json', 'multi_day_storage_note'];
+        if ($this->p->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite') {
+            $present = array_column($this->p->query('PRAGMA table_info(booking_quotations)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+            $ready = count(array_intersect($columns, $present)) === count($columns);
+        } else {
+            $placeholders = implode(',', array_fill(0, count($columns), '?'));
+            $query = $this->p->prepare("SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='booking_quotations' AND COLUMN_NAME IN ({$placeholders})");
+            $query->execute($columns);
+            $ready = (int)$query->fetchColumn() === count($columns);
+        }
+        if (!$ready) {
+            throw new DomainException('Multi-day quotation planning is unavailable until the quotation-context migration is applied.', 503);
+        }
+    }
+    private function multiDayQuotationPlan(array $booking, array $input, bool $hasWorkerSuppliedMaterials): array {
+        $this->assertMultiDayQuotationPlanSchema();
+        $days = (int)($booking['total_days'] ?? 0);
+        $scheduleData = fetchBookingSessionSchedules($this->p, [(int)$booking['id']])[(int)$booking['id']] ?? [];
+        $sessions = is_array($scheduleData['sessions'] ?? null) ? $scheduleData['sessions'] : [];
+        if ($days < 2 || count($sessions) !== $days) {
+            throw new DomainException('The complete multi-day session schedule is unavailable for this quotation.');
+        }
+        $staging = $input['material_staging'] ?? null;
+        if (!is_string($staging) || !in_array($staging, ['none', 'day1_upfront', 'phased'], true)) {
+            throw new DomainException('Choose how materials will be staged across the scheduled days.');
+        }
+        if (($staging === 'none' && $hasWorkerSuppliedMaterials)
+            || ($staging !== 'none' && !$hasWorkerSuppliedMaterials)) {
+            throw new DomainException('The materials staging choice must match the worker-supplied materials in the itemized list.');
+        }
+        $materialNote = self::text($input['material_note'] ?? null, 1000);
+        if (BookingService::countWords($materialNote) < 5) {
+            throw new DomainException('Describe the materials staging or confirm that no materials are included in at least five words.');
+        }
+        $rawMilestones = $input['milestones'] ?? null;
+        if (!is_array($rawMilestones) || count($rawMilestones) !== $days) {
+            throw new DomainException('Provide one work milestone for each scheduled day.');
+        }
+        $milestones = [];
+        foreach ($sessions as $index => $session) {
+            $day = (int)($session['session_number'] ?? ($index + 1));
+            $milestone = self::text($rawMilestones[$day] ?? null, 500);
+            if (BookingService::countWords($milestone) < 3) {
+                throw new DomainException("Add an actionable milestone of at least three words for Day $day.");
+            }
+            $milestones[(string)$day] = $milestone;
+        }
+        $storageNote = self::text($input['storage_note'] ?? null, 1000);
+        if (BookingService::countWords($storageNote) < 5) {
+            throw new DomainException('Describe the between-day tool and material storage arrangement in at least five words.');
+        }
+
+        return [
+            'multi_day_material_staging' => $staging,
+            'multi_day_material_note' => $materialNote,
+            'multi_day_milestones_json' => json_encode($milestones, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
+            'multi_day_storage_note' => $storageNote,
+        ];
+    }
+    private function validateMultiDayBookingSchedule(array $booking, int $workerId, array $serviceIds): void {
+        $bookingId = (int)($booking['id'] ?? 0);
+        $days = (int)($booking['total_days'] ?? 0);
+        $scheduleData = fetchBookingSessionSchedules($this->p, [$bookingId])[$bookingId] ?? [];
+        $sessions = is_array($scheduleData['sessions'] ?? null) ? $scheduleData['sessions'] : [];
+        if ($bookingId < 1 || $days < 2 || count($sessions) !== $days) {
+            throw new DomainException('The complete multi-day session schedule is unavailable.');
+        }
+
+        $this->lockSchedulingRow();
+        $availability = (new AppointmentValidator($this->p))->validateMultiDaySessions($workerId, $sessions, [
+            'for_update' => true,
+            'lock_active' => true,
+            'exclude_booking_id' => $bookingId,
+            'lat' => isset($booking['lat']) ? (float)$booking['lat'] : null,
+            'lng' => isset($booking['lng']) ? (float)$booking['lng'] : null,
+        ]);
+        if (!$availability['valid']) {
+            throw new DomainException('One or more scheduled work dates are no longer available: ' . $availability['error'], 409);
+        }
+        foreach ($sessions as $session) {
+            $this->eligible($workerId, $serviceIds, (string)$session['work_date'] . ' ' . (string)$session['start_time']);
+        }
+    }
     private function event(array $b,int $actor,string $role,string $event,string $reason,int $recipient,string $key,?string $toStatus=null):void {
         $this->p->prepare('INSERT INTO booking_status_history(booking_id,from_status,to_status,changed_by,actor_role,reason) VALUES (?,?,?,?,?,?)')->execute([$b['id'],$b['status'],$toStatus??$b['status'],$actor,$role,$event.': '.$reason]);
         $this->p->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'booking',?) ON DUPLICATE KEY UPDATE id=id")->execute([$recipient,$event,'Request #'.$b['id'].': '.$reason,$key]);
@@ -179,9 +293,23 @@ final class QuotationRequestService {
             $bookable=$this->p->prepare('SELECT id,category_id,reference_price_unit FROM service_catalog WHERE id=? AND is_active=1 AND available_for_new_bookings=1 FOR UPDATE');
             $serviceUnits=[];$serviceCategories=[];foreach($ids as $serviceId){$bookable->execute([$serviceId]);$service=$bookable->fetch();if(!$service)throw new DomainException('One or more selected services are unavailable.');$serviceUnits[$serviceId]=(string)$service['reference_price_unit'];$serviceCategories[$serviceId]=(int)$service['category_id'];}
             $worker=filter_var($in['worker_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if(!$worker)throw new DomainException('Choose a worker.');
-            $at=self::text($in['preferred_at']??null,19);$description=self::text($in['description']??null);if(BookingService::countWords($description)<5)throw new DomainException('Describe the job in at least five words.');
+            $mode=$in['scheduling_mode']??'specific';if(!is_string($mode)||!in_array($mode,['specific','preferred_period','next_available','multi_day'],true))throw new DomainException('Choose a supported scheduling preference.');
+            $sessions=[];
+            if($mode==='multi_day'){
+                $rawSessions=$in['sessions']??null;
+                if(is_string($rawSessions)){
+                    if(strlen($rawSessions)>32768)throw new DomainException('Provide 2 to 7 valid work dates.');
+                    $decoded=json_decode($rawSessions,true);
+                    if(!is_array($decoded))throw new DomainException('Provide 2 to 7 valid work dates.');
+                    $rawSessions=$decoded;
+                }
+                if(!is_array($rawSessions))throw new DomainException('Provide 2 to 7 valid work dates.');
+                try{$sessions=AppointmentValidator::normalizeMultiDaySessions($rawSessions);}
+                catch(InvalidArgumentException $e){throw new DomainException($e->getMessage(),422,$e);}
+                $at=$sessions[0]['work_date'].' '.$sessions[0]['start_time'];
+            }else{$at=self::text($in['preferred_at']??null,19);}
+            $description=self::text($in['description']??null);if(BookingService::countWords($description)<5)throw new DomainException('Describe the job in at least five words.');
             $scopeReview=$this->screenDescriptionForCategories(array_values($serviceCategories),$description);
-            $mode=$in['scheduling_mode']??'specific';if(!is_string($mode)||!in_array($mode,['specific','preferred_period','next_available'],true))throw new DomainException('Choose a supported scheduling preference.');
             $preferredDate=$in['preferred_date']??null;$preferredPeriod=$in['preferred_period']??null;
             if($preferredDate!==null&&!is_string($preferredDate))throw new DomainException('Invalid preferred date.');
             if($preferredPeriod!==null&&!is_string($preferredPeriod))throw new DomainException('Invalid preferred time of day.');
@@ -190,7 +318,7 @@ final class QuotationRequestService {
                 $dateErrors=DateTimeImmutable::getLastErrors();
                 if(!$date||($dateErrors!==false&&($dateErrors['warning_count']||$dateErrors['error_count']))||$date->format('Y-m-d')!==$preferredDate
                     ||!in_array($preferredPeriod,['morning','afternoon','anytime'],true))throw new DomainException('Choose a valid preferred date and time of day.');
-            }elseif($mode==='next_available'){$preferredDate=null;$preferredPeriod=null;}
+            }elseif($mode==='next_available'||$mode==='multi_day'){$preferredDate=null;$preferredPeriod=null;}
             else{$preferredDate=null;$preferredPeriod=null;}
             $requestedAt=$in['requested_at']??$at;
             if($mode==='specific'){
@@ -210,18 +338,32 @@ final class QuotationRequestService {
             if(isset($in['quantities'])&&!is_array($in['quantities']))throw new DomainException('Invalid service quantities.');
             $quantities=[];foreach($ids as $id)$quantities[$id]=self::quantity($in['quantities'][$id]??'1',$serviceUnits[$id]);
             $key=$in['request_key']??null;if(!is_string($key)||!preg_match('/^[a-f0-9]{32}$/D',$key))throw new DomainException('Invalid request receipt.');
-            $fingerprint=hash('sha256',json_encode([$worker,$ids,$quantities,$at,$mode,$preferredDate,$preferredPeriod,$requestedAt,$description,$barangay,$street,$landmark,(string)$in['lat'],(string)$in['lng'],$recipient,$phone,$cancellationPolicy['version']??null],JSON_THROW_ON_ERROR));
+            $fingerprint=hash('sha256',json_encode([$worker,$ids,$quantities,$at,$mode,$preferredDate,$preferredPeriod,$requestedAt,$sessions,$description,$barangay,$street,$landmark,(string)$in['lat'],(string)$in['lng'],$recipient,$phone,$cancellationPolicy['version']??null],JSON_THROW_ON_ERROR));
             // Serialize retries for this customer before looking up the receipt.
             $q=$this->p->prepare('SELECT id FROM users WHERE id=? FOR UPDATE');$q->execute([$u['id']]);
             $q=$this->p->prepare('SELECT id,request_fingerprint FROM bookings WHERE customer_id=? AND request_key=? FOR UPDATE');$q->execute([$u['id'],$key]);$old=$q->fetch();
             if($old){if(!hash_equals((string)$old['request_fingerprint'],$fingerprint))throw new DomainException('This receipt was used for different request details.');return (int)$old['id'];}
-            $suggestions=(new AppointmentValidator($this->p))->suggestAppointments($worker,120,$mode,$preferredDate,$preferredPeriod,$requestedAt);
-            $offeredSlots=array_merge($suggestions['preferred'],$suggestions['alternatives']);
-            if(!in_array($at,array_column($offeredSlots,'scheduled_at'),true))throw new DomainException('Choose one of the currently suggested appointment times.');
-            $this->eligible($worker,$ids,$at);$this->appointment($worker,$at);
+            if($mode==='multi_day'){
+                $this->lockSchedulingRow();
+                $validator=new AppointmentValidator($this->p);
+                $availability=$validator->validateMultiDaySessions($worker,$sessions,['for_update'=>true,'lock_active'=>true,'lat'=>(float)$in['lat'],'lng'=>(float)$in['lng']]);
+                if(!$availability['valid'])throw new DomainException('One or more work dates are no longer available: '.$availability['error'],409);
+                foreach($sessions as $session)$this->eligible($worker,$ids,$session['work_date'].' '.$session['start_time']);
+            }else{
+                $suggestions=(new AppointmentValidator($this->p))->suggestAppointments($worker,120,$mode,$preferredDate,$preferredPeriod,$requestedAt);
+                $offeredSlots=array_merge($suggestions['preferred'],$suggestions['alternatives']);
+                if(!in_array($at,array_column($offeredSlots,'scheduled_at'),true))throw new DomainException('Choose one of the currently suggested appointment times.');
+                $this->eligible($worker,$ids,$at);$this->appointment($worker,$at);
+            }
             $bookingColumns='customer_id,worker_id,category_id,scheduled_at,address,lat,lng,destination_confirmed,status,booking_model,notes,request_key,request_fingerprint,service_barangay,service_street,service_house_or_landmark,recipient_name,recipient_phone,recipient_consent_at';
             $bookingValues="?,?,NULL,?,?,?,?,1,'quotation_pending','specific_quote',?,?,?,?,?,?,?,?,?";
             $bookingParams=[$u['id'],$worker,$at,$street.', '.$landmark.', '.$barangay.', Bacolod City',$in['lat'],$in['lng'],$description,$key,$fingerprint,$barangay,$street,$landmark,$recipient,$phone,$recipient?date('Y-m-d H:i:s'):null];
+            if($mode==='multi_day'){
+                $bookingColumns.=',total_days,total_minutes';
+                $bookingValues.=',?,?';
+                $bookingParams[]=count($sessions);
+                $bookingParams[]=array_sum(array_column($sessions,'duration_minutes'));
+            }
             if($jobPhotoPath!==null){$bookingColumns.=',job_photo';$bookingValues.=',?';$bookingParams[]=$jobPhotoPath;}
             if($cancellationPolicy){$bookingColumns.=',cancellation_policy_version';$bookingValues.=',?';$bookingParams[]=$cancellationPolicy['version'];}
             $this->p->prepare("INSERT INTO bookings($bookingColumns) VALUES ($bookingValues)")->execute($bookingParams);
@@ -231,6 +373,15 @@ final class QuotationRequestService {
             ScopeReviewService::flagAmbiguousBooking($this->p,$id,$scopeReview,(int)$u['id'],'customer');
             $this->p->prepare('INSERT INTO booking_scheduling_preferences(booking_id,scheduling_mode,preferred_date,preferred_period,requested_at,selected_suggestion_at) VALUES (?,?,?,?,?,?)')
                 ->execute([$id,$mode,$preferredDate,$preferredPeriod,$requestedAt,$at]);
+            if($mode==='multi_day'){
+                $requestedSession=$this->p->prepare('INSERT INTO booking_requested_work_sessions(booking_id,session_number,work_date,start_time,end_time,duration_minutes) VALUES (?,?,?,?,?,?)');
+                $workerSession=$this->p->prepare("INSERT INTO booking_work_sessions(booking_id,worker_id,session_number,work_date,start_time,end_time,duration_minutes,status) VALUES (?,?,?,?,?,?,?,'pending')");
+                foreach($sessions as $session){
+                    $sessionParams=[$id,$session['session_number'],$session['work_date'],$session['start_time'],$session['end_time'],$session['duration_minutes']];
+                    $requestedSession->execute($sessionParams);
+                    $workerSession->execute([$id,$worker,$session['session_number'],$session['work_date'],$session['start_time'],$session['end_time'],$session['duration_minutes']]);
+                }
+            }
             $b=$this->booking($id,'customer',(int)$u['id']);$this->event($b,(int)$u['id'],'customer','Specific-service request received','Review services and prepare a fixed quotation.',(int)$worker,"quote-request:$id");return $id;
         });
         } catch (Throwable $e) {
@@ -267,6 +418,7 @@ final class QuotationRequestService {
             ");
             $update->execute([$expiryStatus, $bookingId]);
             if ($update->rowCount() !== 1) return false;
+            syncBookingWorkSessionStatus($this->p, $bookingId, 'cancelled');
 
             $reason = 'Specific-service request expired under the unanswered-response SLA.';
             $this->p->prepare('
@@ -311,8 +463,15 @@ final class QuotationRequestService {
             }elseif(array_key_exists('cancellation_policy_version',$in))throw new DomainException(BookingCancellation::POLICY_CHANGED,422);
             $q=$this->p->prepare('SELECT rs.*,sc.category_id,sc.description AS included_work_snapshot,sc.scope_limitations AS scope_limitations_snapshot,sc.reference_price_unit AS current_quantity_unit,sc.reference_price_lower,sc.reference_price_upper,sc.available_for_new_bookings AS current_bookable FROM booking_requested_services rs JOIN service_catalog sc ON sc.id=rs.service_id WHERE rs.booking_id=? ORDER BY rs.service_id');$q->execute([$bid]);$services=$q->fetchAll();$ids=array_map('intval',array_column($services,'service_id'));
             $scopeReview=$this->screenDescriptionForCategories(array_column($services,'category_id'),(string)($b['notes']??''));
-            $at=self::text($in['proposed_at']??null,19);$duration=filter_var($in['duration_minutes']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>480]]);if(!$duration)throw new DomainException('Enter a supported positive duration in minutes.');
-            $this->eligible((int)$u['id'],$ids,$at);$this->appointment((int)$u['id'],$at,$duration);
+            $at=self::text($in['proposed_at']??null,19);
+            $isMultiDay=(int)($b['total_days']??0)>1;
+            if($isMultiDay&&$at!==(string)$b['scheduled_at'])throw new DomainException('A multi-day quotation must keep the requested Day 1 start time; change the full schedule through a new request.');
+            $duration=filter_var($in['duration_minutes']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>480]]);if(!$duration)throw new DomainException('Enter a supported positive duration in minutes.');
+            if($isMultiDay){
+                $this->validateMultiDayBookingSchedule($b,(int)$u['id'],$ids);
+            }else{
+                $this->eligible((int)$u['id'],$ids,$at);$this->appointment((int)$u['id'],$at,$duration);
+            }
             $q=$this->p->prepare("SELECT * FROM booking_quotations WHERE booking_id=? ORDER BY version FOR UPDATE");$q->execute([$bid]);$prior=$q->fetchAll();
             foreach($prior as $quote)if($quote['status']==='offered'){
                 if($quote['expires_at']<=date('Y-m-d H:i:s'))$this->transitionLocked($b,$quote,'expired',(int)$u['id'],'worker','Offer expired.');
@@ -328,8 +487,27 @@ final class QuotationRequestService {
                 $amount=self::decimal($material['unit_amount']??null,10,2,false);if($supplier==='customer'&&$amount!=='0.00')throw new DomainException('Customer-supplied materials cannot be charged.');
                 $lines[]=[$sid,'material',$name,self::decimal($material['quantity']??null,7,3,true),$amount,self::text($material['unit']??null,80),$supplier,null];
             }
-            $now=$this->p->query('SELECT NOW()')->fetchColumn();$expires=min(date('Y-m-d H:i:s',strtotime($now.' +24 hours')),$at);$version=$prior?(int)end($prior)['version']+1:1;
-            $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,created_at,expires_at) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)")->execute([$bid,$b['customer_id'],$u['id'],$version,$duration,$at,$b['address'],$b['service_barangay'],$b['service_street'],$b['service_house_or_landmark'],$b['lat'],$b['lng'],$now,$expires]);$qid=(int)$this->p->lastInsertId();
+            $hasWorkerSuppliedMaterials = false;
+            foreach ($materials as $material) {
+                if (is_array($material) && ($material['supplied_by'] ?? '') === 'worker') {
+                    $hasWorkerSuppliedMaterials = true;
+                    break;
+                }
+            }
+            $multiDayPlan = (int)($b['total_days'] ?? 0) > 1
+                ? $this->multiDayQuotationPlan($b, is_array($in['multi_day_plan'] ?? null) ? $in['multi_day_plan'] : [], $hasWorkerSuppliedMaterials)
+                : null;
+            $now=(string)$this->p->query('SELECT NOW()')->fetchColumn();
+            $expires=self::calculateOfferExpiry($now,$at,(int)($b['total_days']??0)>1?(string)$b['scheduled_at']:null);
+            $version=$prior?(int)end($prior)['version']+1:1;
+            if ($multiDayPlan !== null) {
+                $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,created_at,expires_at,multi_day_material_staging,multi_day_material_note,multi_day_milestones_json,multi_day_storage_note) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$bid,$b['customer_id'],$u['id'],$version,$duration,$at,$b['address'],$b['service_barangay'],$b['service_street'],$b['service_house_or_landmark'],$b['lat'],$b['lng'],$now,$expires,$multiDayPlan['multi_day_material_staging'],$multiDayPlan['multi_day_material_note'],$multiDayPlan['multi_day_milestones_json'],$multiDayPlan['multi_day_storage_note']]);
+            } else {
+                $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,created_at,expires_at) VALUES (?,?,?,?,0,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$bid,$b['customer_id'],$u['id'],$version,$duration,$at,$b['address'],$b['service_barangay'],$b['service_street'],$b['service_house_or_landmark'],$b['lat'],$b['lng'],$now,$expires]);
+            }
+            $qid=(int)$this->p->lastInsertId();
             $svcSnap=$this->p->prepare('INSERT INTO booking_quotation_services(quotation_id,booking_id,service_id,service_name_snapshot,requested_quantity,quantity,quantity_unit,included_work_snapshot,scope_limitations_snapshot,scope_note) VALUES (?,?,?,?,?,?,?,?,?,?)');
             foreach($serviceSnapshots as $s)$svcSnap->execute([$qid,$bid,$s['service_id'],$s['service_name_snapshot'],$s['requested_quantity'],$s['quantity'],$s['quantity_unit'],$s['included_work_snapshot'],$s['scope_limitations_snapshot'],$s['scope_note']]);
             $insert=$this->p->prepare('INSERT INTO booking_quotation_items(quotation_id,booking_id,service_id,item_type,description,quantity,unit_amount,unit_label,supplied_by,pricing_method) VALUES (?,?,?,?,?,?,?,?,?,?)');foreach($lines as $line)$insert->execute(array_merge([$qid,$bid],$line));
@@ -357,13 +535,18 @@ final class QuotationRequestService {
             if(isset($in['quantities'])&&!is_array($in['quantities']))throw new DomainException('Invalid service quantities.');
             $quantities=[];foreach($ids as $id)$quantities[$id]=self::decimal($in['quantities'][$id]??'1',7,3,true);
             $at=$onSiteVariation?(string)$b['scheduled_at']:self::text($in['proposed_at']??null,19);
+            if((int)($b['total_days']??0)>1&&$at!==(string)$b['scheduled_at'])throw new DomainException('A multi-day quotation cannot change only the Day 1 appointment while leaving the other scheduled dates unchanged.');
             $duration=filter_var($in['duration_minutes']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>480]]);
             if(!$duration)throw new DomainException('Enter a supported positive duration in minutes.');
-            $this->eligible((int)$u['id'],$ids,$at);
-            $date=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$at,new DateTimeZone('Asia/Manila'));
-            if(!$date||$date->format('Y-m-d H:i:s')!==$at||!in_array($date->format('H:i'),AppointmentValidator::STANDARD_SLOTS,true)||$date->format('s')!=='00')throw new DomainException('Choose a valid date and standard appointment time.');
-            $fit=(new AppointmentValidator($this->p))->validateAppointment((int)$u['id'],$at,['context'=>'acceptance','duration_minutes'=>$duration,'travel_buffer_minutes'=>BookingPricing::travelBufferMinutes($b),'exclude_booking_id'=>$bid,'allow_in_progress_variation'=>$onSiteVariation]);
-            if(!$fit['valid'])throw new DomainException($fit['reason']);
+            if((int)($b['total_days']??0)>1&&!$onSiteVariation){
+                $this->validateMultiDayBookingSchedule($b,(int)$u['id'],$ids);
+            }else{
+                $this->eligible((int)$u['id'],$ids,$at);
+                $date=DateTimeImmutable::createFromFormat('!Y-m-d H:i:s',$at,new DateTimeZone('Asia/Manila'));
+                if(!$date||$date->format('Y-m-d H:i:s')!==$at||!in_array($date->format('H:i'),AppointmentValidator::STANDARD_SLOTS,true)||$date->format('s')!=='00')throw new DomainException('Choose a valid date and standard appointment time.');
+                $fit=(new AppointmentValidator($this->p))->validateAppointment((int)$u['id'],$at,['context'=>'acceptance','duration_minutes'=>$duration,'travel_buffer_minutes'=>BookingPricing::travelBufferMinutes($b),'exclude_booking_id'=>$bid,'allow_in_progress_variation'=>$onSiteVariation]);
+                if(!$fit['valid'])throw new DomainException($fit['reason']);
+            }
             $proposedAddress=$b['address'];$proposedBarangay=$b['service_barangay'];$proposedStreet=$b['service_street'];$proposedLandmark=$b['service_house_or_landmark'];$proposedLat=$b['lat'];$proposedLng=$b['lng'];
             if(($in['change_address']??'')==='1'){
                 if(($in['pin_confirmed']??null)!=='1')throw new DomainException('Confirm the proposed service location pin.');
@@ -429,10 +612,32 @@ final class QuotationRequestService {
                 $chkReq->execute([$bid,$sid]);
                 if(!$chkReq->fetchColumn())$insReq->execute([$bid,$sid,$s['service_name_snapshot'],$s['quantity'],$s['quantity_unit']]);
             }
-            $expires=$onSiteVariation?date('Y-m-d H:i:s',strtotime($now.' +2 hours')):min(date('Y-m-d H:i:s',strtotime($now.' +24 hours')),$at);
+            $multiDayPlan = null;
+            if ((int)($b['total_days'] ?? 0) > 1) {
+                $this->assertMultiDayQuotationPlanSchema();
+                foreach ($prior as $priorQuote) {
+                    if ((int)$priorQuote['id'] === (int)$b['accepted_quotation_id']) {
+                        $multiDayPlan = [
+                            'multi_day_material_staging' => $priorQuote['multi_day_material_staging'] ?? null,
+                            'multi_day_material_note' => $priorQuote['multi_day_material_note'] ?? null,
+                            'multi_day_milestones_json' => $priorQuote['multi_day_milestones_json'] ?? null,
+                            'multi_day_storage_note' => $priorQuote['multi_day_storage_note'] ?? null,
+                        ];
+                        break;
+                    }
+                }
+            }
+            $expires=$onSiteVariation
+                ? date('Y-m-d H:i:s',strtotime($now.' +2 hours'))
+                : self::calculateOfferExpiry((string)$now,$at,(int)($b['total_days']??0)>1?(string)$b['scheduled_at']:null);
             $version=$prior?(int)end($prior)['version']+1:1;
-            $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,supersedes_quotation_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,revision_note,created_at,expires_at) VALUES (?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)")
-                ->execute([$bid,$b['customer_id'],$u['id'],(int)$b['accepted_quotation_id'],$version,$duration,$at,$proposedAddress,$proposedBarangay,$proposedStreet,$proposedLandmark,$proposedLat,$proposedLng,$revisionNote,$now,$expires]);
+            if ($multiDayPlan !== null) {
+                $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,supersedes_quotation_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,revision_note,created_at,expires_at,multi_day_material_staging,multi_day_material_note,multi_day_milestones_json,multi_day_storage_note) VALUES (?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$bid,$b['customer_id'],$u['id'],(int)$b['accepted_quotation_id'],$version,$duration,$at,$proposedAddress,$proposedBarangay,$proposedStreet,$proposedLandmark,$proposedLat,$proposedLng,$revisionNote,$now,$expires,$multiDayPlan['multi_day_material_staging'],$multiDayPlan['multi_day_material_note'],$multiDayPlan['multi_day_milestones_json'],$multiDayPlan['multi_day_storage_note']]);
+            } else {
+                $this->p->prepare("INSERT INTO booking_quotations(booking_id,customer_id,worker_id,supersedes_quotation_id,version,total_amount,estimated_duration_minutes,proposed_scheduled_at,proposed_address,proposed_barangay,proposed_street,proposed_house_or_landmark,proposed_lat,proposed_lng,revision_note,created_at,expires_at) VALUES (?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?)")
+                    ->execute([$bid,$b['customer_id'],$u['id'],(int)$b['accepted_quotation_id'],$version,$duration,$at,$proposedAddress,$proposedBarangay,$proposedStreet,$proposedLandmark,$proposedLat,$proposedLng,$revisionNote,$now,$expires]);
+            }
             $qid=(int)$this->p->lastInsertId();
             $svcSnap=$this->p->prepare('INSERT INTO booking_quotation_services(quotation_id,booking_id,service_id,service_name_snapshot,requested_quantity,quantity,quantity_unit,included_work_snapshot,scope_limitations_snapshot,scope_note) VALUES (?,?,?,?,?,?,?,?,?,?)');
             foreach($serviceSnapshots as $s)$svcSnap->execute([$qid,$bid,$s['service_id'],$s['service_name_snapshot'],$s['requested_quantity'],$s['quantity'],$s['quantity_unit'],$s['included_work_snapshot'],$s['scope_limitations_snapshot'],$s['scope_note']]);
@@ -477,8 +682,12 @@ final class QuotationRequestService {
             }else{
                 if($b['status']!=='quotation_pending'||$b['accepted_quotation_id']!==null||$b['reservation_confirmed_at']!==null)throw new DomainException('This request already has a confirmed reservation or is no longer awaiting quotation acceptance.');
             }
+            if((int)($b['total_days']??0)>1&&(string)$quote['proposed_scheduled_at']!==(string)$b['scheduled_at'])
+                throw new DomainException('This quotation changes the Day 1 start without updating the full multi-day schedule. Ask the worker for a corrected offer.');
             $now=(string)$this->p->query('SELECT NOW()')->fetchColumn();
             if($quote['status']!=='offered')throw new DomainException('Only an active offered quotation version can be accepted.');
+            if((int)($b['total_days']??0)>1&&!$isOnSiteVariation&&(string)$quote['expires_at']>=(string)$b['scheduled_at'])
+                throw new DomainException('This multi-day quotation expires at or after the Day 1 start time and can no longer be accepted.');
             if($quote['expires_at']<=$now)throw new DomainException('This quotation has expired. Ask the worker for a new offer.');
             $q=$this->p->prepare('SELECT * FROM booking_quotation_services WHERE quotation_id=? ORDER BY service_id FOR UPDATE');$q->execute([$qid]);$services=$q->fetchAll();
             if(!$services){
@@ -588,6 +797,7 @@ final class QuotationRequestService {
                 $updB->execute([$quote['proposed_scheduled_at'],$qid,$now,$bufferMinutes,$bid]);
             }
             if($updB->rowCount()!==1)throw new DomainException('Booking status changed; refresh and retry.');
+            syncBookingWorkSessionStatus($this->p,$bid,'accepted');
             $note=$isRevision
                 ?'Revision version '.$quote['version'].' accepted (PHP '.$quote['total_amount'].'); appointment updated to '.$quote['proposed_scheduled_at'].($quote['proposed_address']!==null&&!$isOnSiteVariation?' and address updated to '.$quote['proposed_address']:'').'.'
                 :'Version '.$quote['version'].' accepted (PHP '.$quote['total_amount'].'); appointment reserved for '.$quote['proposed_scheduled_at'].'.';
@@ -664,7 +874,11 @@ final class QuotationRequestService {
                 if($b['status']!=='quotation_pending')throw new DomainException('Confirmed bookings cannot be declined here.');
                 if(AppointmentValidator::isPendingSlaExpired($b))throw new DomainException('The response window for this request has expired.',409);
                 $q=$this->p->prepare("SELECT * FROM booking_quotations WHERE booking_id=? AND status='offered' ORDER BY version FOR UPDATE");$q->execute([$bid]);foreach($q->fetchAll() as $quote)$this->transitionLocked($b,$quote,$quote['expires_at']<=date('Y-m-d H:i:s')?'expired':'withdrawn',(int)$u['id'],$role,$reason);
-                $this->p->prepare("UPDATE bookings SET status='declined' WHERE id=? AND status='quotation_pending'")->execute([$bid]);$this->event($b,(int)$u['id'],$role,'Specific-service request declined',$reason,(int)$b['customer_id'],"quote-request:$bid:declined",'declined');return;
+                $decline=$this->p->prepare("UPDATE bookings SET status='declined' WHERE id=? AND status='quotation_pending'");
+                $decline->execute([$bid]);
+                if($decline->rowCount()!==1)throw new DomainException('Request status changed; refresh and try again.');
+                syncBookingWorkSessionStatus($this->p,$bid,'cancelled');
+                $this->event($b,(int)$u['id'],$role,'Specific-service request declined',$reason,(int)$b['customer_id'],"quote-request:$bid:declined",'declined');return;
             }
             if(!in_array($action,['reject','withdraw'],true))throw new DomainException('Acceptance and arbitrary status changes are unavailable in Phase 3B.');
             $q=$this->p->prepare('SELECT * FROM booking_quotations WHERE id=? AND booking_id=? FOR UPDATE');$q->execute([$qid,$bid]);$quote=$q->fetch();if(!$quote)throw new DomainException('Quotation not found.');
