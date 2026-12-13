@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/../audit.php';
 
 /** Runs under BookingService's worker-profile and booking locks. */
 trait BookingCancellationActions
@@ -160,6 +161,18 @@ trait BookingCancellationActions
                 $update = $this->pdo->prepare('UPDATE booking_cancellation_cases SET state=?,resolution=?,closed_at=?,
                     reviewed_stop_at=?,reviewed_elapsed_seconds=? WHERE id=?');
                 $update->execute([$next,$resolution,$resolution === null ? null : $stamp,$reviewedStamp,$reviewedElapsed,$caseId]);
+            }
+            if ($action === 'resolve_cancellation' && $admin) {
+                recordAdminAudit(
+                    $this->pdo,
+                    $this->userId,
+                    'booking.cancellation_case_resolved',
+                    'booking_cancellation_case',
+                    $caseId,
+                    $note,
+                    ['state' => $case['state'], 'resolution' => $case['resolution']],
+                    ['state' => $next, 'resolution' => $resolution, 'booking_id' => $id, 'decision' => $decision]
+                );
             }
             if (in_array($resolution, ['cancelled','ended_early'], true)) {
                 $this->finalizeCancellation($booking, $resolution, $note);

@@ -97,27 +97,56 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $beforeHidden = (int)$review['is_hidden'];
         $afterHidden = $action === 'hide' ? 1 : 0;
-        if ($beforeHidden === $afterHidden) {
-            $pdo->commit();
-            flash('success', $afterHidden ? 'This review is already hidden.' : 'This review is already restored.');
-        } else {
+        if ($beforeHidden !== $afterHidden) {
             $update = $pdo->prepare('UPDATE reviews SET is_hidden = ? WHERE id = ?');
             $update->execute([$afterHidden, $reviewId]);
             if ($update->rowCount() !== 1) {
                 throw new RuntimeException('The review changed while it was being moderated.');
             }
-            if ($afterHidden && $reportsReady) {
-                $pdo->prepare("UPDATE review_reports SET status = 'removed' WHERE review_id = ? AND status = 'pending'")
-                    ->execute([$reviewId]);
+        }
+        if ($afterHidden && $reportsReady) {
+            $pendingReportsQuery = $pdo->prepare("SELECT id,reported_by,status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE review_id=? AND status='pending' FOR UPDATE");
+            $pendingReportsQuery->execute([$reviewId]);
+            $pendingReports = $pendingReportsQuery->fetchAll(PDO::FETCH_ASSOC);
+            $resolutionNotes = $reason !== '' ? $reason : 'Review hidden by administrator; pending report marked removed.';
+            $resolveReport = $pdo->prepare("UPDATE review_reports SET status='removed',resolved_by=?,resolved_at=NOW(),resolution_notes=? WHERE id=? AND status='pending'");
+            $readResolvedReport = $pdo->prepare('SELECT status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE id=?');
+            $notifyReporter = $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id");
+            foreach ($pendingReports as $report) {
+                $reportId = (int)$report['id'];
+                $resolveReport->execute([$adminId, $resolutionNotes, $reportId]);
+                if ($resolveReport->rowCount() !== 1) {
+                    throw new RuntimeException('A review report changed while it was being resolved.');
+                }
+                $readResolvedReport->execute([$reportId]);
+                recordAdminAudit(
+                    $pdo,
+                    $adminId,
+                    'review_report.removed',
+                    'review_report',
+                    $reportId,
+                    $resolutionNotes,
+                    ['status'=>$report['status'],'resolved_by'=>$report['resolved_by'],'resolved_at'=>$report['resolved_at'],'resolution_notes'=>$report['resolution_notes']],
+                    $readResolvedReport->fetch(PDO::FETCH_ASSOC)
+                );
+                if ((int)$report['reported_by'] > 0) {
+                    $reporterId = (int)$report['reported_by'];
+                    $notifyReporter->execute([$reporterId, 'Reported review removed', "An administrator removed the review associated with your report (#{$reportId}).", "review_report:{$reportId}:removed:{$reporterId}"]);
+                }
             }
+        }
 
-            require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
-            SpecificQuoteReviewService::recalculateWorkerAvgRating($pdo, (int)$review['worker_id']);
-            $averageQuery = $pdo->prepare('SELECT avg_rating FROM worker_profiles WHERE user_id = ?');
-            $averageQuery->execute([(int)$review['worker_id']]);
-            $updatedAverage = $averageQuery->fetchColumn();
-            $updatedAverage = $updatedAverage === false ? 0.0 : (float)$updatedAverage;
+        require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+        SpecificQuoteReviewService::recalculateWorkerAvgRating($pdo, (int)$review['worker_id']);
+        $averageQuery = $pdo->prepare('SELECT avg_rating FROM worker_profiles WHERE user_id = ?');
+        $averageQuery->execute([(int)$review['worker_id']]);
+        $updatedAverage = $averageQuery->fetchColumn();
+        $updatedAverage = $updatedAverage === false ? 0.0 : (float)$updatedAverage;
 
+        if ($beforeHidden === $afterHidden) {
+            $pdo->commit();
+            flash('success', $afterHidden ? 'This review is already hidden; pending reports were resolved and the worker rating was recalculated.' : 'This review is already restored.');
+        } else {
             $auditAction = $afterHidden ? 'review.hidden' : 'review.unhidden';
             recordAdminAudit(
                 $pdo,

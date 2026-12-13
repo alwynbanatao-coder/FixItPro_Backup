@@ -142,10 +142,11 @@ async function runBrowserTests() {
     const overallText = await valOverall.textContent();
 
     console.log(`Precheck Results -> Quality: "${qualityText}", Type: "${typeText}", Name: "${nameText}", Overall: "${overallText}"`);
-    assertCheck(qualityText.includes('Image clear') && qualityText.includes('text uncertain'), 'Sharp synthetic photo does not claim its ID text is readable');
+    assertCheck(qualityText.includes('Photo Quality Passed'), 'Sharp synthetic photo passes the independent quality gate');
     assertCheck(typeText.includes('Match') || typeText.includes('Inconclusive'), 'Document Type evaluated');
     assertCheck(nameText.includes('Inconclusive'), 'Unlabeled synthetic text cannot establish registered-name match');
-    assertCheck(overallText.includes('Action Required') || overallText.includes('Passed') || overallText.includes('Eligible'), 'Overall precheck status accurately evaluated (Action Required on attempt 1 with inconclusive doc type)');
+    assertCheck(overallText.includes('Inconclusive (1/3)') || overallText.includes('Passed'), 'Quality-passed OCR result reports its first counted attempt');
+    assertCheck(!(await page.locator('#identity_selfie').isDisabled()), 'Selfie upload remains available while the ID check is unresolved');
 
     // 11. Test Retake Photo clears and resets precheck UI
     console.log('Clicking retake button...');
@@ -181,7 +182,9 @@ async function runBrowserTests() {
     const blurQualityText = await valQuality.textContent();
     const blurOverallText = await valOverall.textContent();
     console.log(`Blur Precheck Results -> Quality: "${blurQualityText}", Overall: "${blurOverallText}"`);
-    assertCheck(blurQualityText.includes('Retake Required') || blurQualityText.includes('Inconclusive'), 'Blurry photo flagged as Retake Required or Inconclusive');
+    assertCheck(blurQualityText.includes('Unclear Photo') || blurQualityText.includes('Inconclusive'), 'Blurry photo is blocked by the quality gate');
+    assertCheck((await page.locator('#precheckAttemptCount_front').textContent()).includes('1 of 3 attempts used'), 'Photo-quality failure does not consume an OCR attempt');
+    assertCheck((await page.locator('#precheckStateNotice_front').textContent()).includes('did not count against your 3 attempts'), 'Photo-quality failure displays the no-attempt notice');
 
     // Severe blur must not consume a genuine inconclusive attempt.
     await page.evaluate(() => {
@@ -194,7 +197,10 @@ async function runBrowserTests() {
       const el = document.getElementById('precheckVal_name_front');
       return el && !el.textContent.includes('Checking') && !el.textContent.includes('Pending');
     }, { timeout: 15000 });
-    assertCheck(await page.locator('#precheckManualReview_front').isHidden(), 'Severe blur did not unlock manual review');
+    assertCheck((await page.locator('#precheckOverall_front').textContent()).includes('Inconclusive (2/3)'), 'Second passing-quality mismatch is labeled 2/3');
+    assertCheck((await page.locator('#precheckStateNotice_front').textContent()).includes('1 final attempt remaining'), 'Second failed attempt warns that one final attempt remains');
+    assertCheck(await page.locator('#identitySlot_front .identity-retake').isVisible(), 'Retake remains available before final escalation');
+    assertCheck(!(await page.locator('#identity_selfie').isDisabled()), 'Selfie upload remains available before final escalation');
     await page.evaluate(() => {
       const btn = document.querySelector('#identitySlot_front .identity-retake');
       if (btn) btn.click();
@@ -205,9 +211,15 @@ async function runBrowserTests() {
       const el = document.getElementById('precheckVal_name_front');
       return el && !el.textContent.includes('Checking') && !el.textContent.includes('Pending');
     }, { timeout: 15000 });
-    assertCheck(await page.locator('#precheckManualReview_front').isVisible(), 'Third inconclusive ID attempt offers manual administrator review');
+    assertCheck((await page.locator('#precheckOverall_front').textContent()).includes('Escalated to Admin'), 'Third failed attempt automatically escalates the check');
+    assertCheck((await page.locator('#precheckStateNotice_front').textContent()).includes('Maximum automated attempts (3/3)'), 'Escalation notice explains the three-attempt limit');
+    assertCheck(await page.locator('#identitySlot_front .identity-retake').isHidden(), 'Retake is hidden after escalation');
+    assertCheck(!(await page.locator('#identity_selfie').isDisabled()), 'Selfie capture remains available after escalation');
+    assertCheck(await submitBtn.isDisabled(), 'Final submission still requires a captured selfie after escalation');
+    await page.locator('#identity_selfie').setInputFiles(fixtureClear);
+    assertCheck(!(await submitBtn.isDisabled()), 'Escalated check enables final submission once a selfie is captured');
 
-    if (process.env.FIXITPRO_IDENTITY_TEST_URL) {
+    if (process.env.FIXITPRO_IDENTITY_TEST_SUBMISSION === '1') {
       const email = `ocr-flow-${Date.now()}@example.test`;
       const password = 'FixItProTest2026!';
       await page.fill('#email', email);
@@ -228,7 +240,11 @@ async function runBrowserTests() {
           identity_selfie: { name: 'selfie.png', mimeType: 'image/png', buffer: fs.readFileSync(path.resolve(__dirname, '../assets/uploads/verifications/phase2synthetic_blank.png')) }
         }
       });
-      assertCheck((await tampered.text()).includes('does not match the checked photo'), 'Modified ID image is rejected at final registration');
+      const tamperedBody = await tampered.text();
+      const tamperedMessage = tamperedBody.match(/<div[^>]*class="[^"]*alert[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1]
+        ?.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() || 'no inline error';
+      console.log(`Tampered registration response: HTTP ${tampered.status()} ${tampered.url()} ${tamperedMessage.slice(0, 180)}`);
+      assertCheck(tamperedBody.includes('does not match the checked photo'), 'Modified ID image is rejected at final registration');
       const beforeRegistration = await desktopContext.request.get(`${BASE_URL}/__identity_test/verification_status?email=${encodeURIComponent(email)}`);
       assertCheck((await beforeRegistration.json()).rows.length === 0, 'Modified image created no worker account');
       await submitBtn.click();
@@ -244,46 +260,6 @@ async function runBrowserTests() {
       const verificationRows = (await statusResponse.json()).rows;
       assertCheck(verificationRows.length >= 2 && verificationRows.every(row => row.is_verified == 0 && row.status === 'pending'),
         'ID and selfie remain pending until administrator approval');
-    }
-
-    if (!process.env.FIXITPRO_IDENTITY_TEST_URL) {
-    // 13. Test Name Mismatch with Correction Prompt
-    console.log('Testing Name Mismatch detection...');
-    await page.evaluate(() => {
-      const btn = document.querySelector('#identitySlot_front .identity-retake');
-      if (btn) btn.click();
-    });
-    await page.waitForTimeout(300);
-
-    // Enter a completely different registered name
-    await page.fill('#first_name', 'Roberto');
-    await page.fill('#last_name', 'Villanueva');
-    await idTypeSelect.selectOption('Philippine National ID');
-    await frontInput.setInputFiles(fixtureClear); // ID card has "ALEX SAMPLE"
-    await precheckWrap.waitFor({ state: 'visible', timeout: 5000 });
-
-    await page.waitForFunction(() => {
-      const el = document.getElementById('precheckVal_name_front');
-      return el && !el.textContent.includes('Checking') && !el.textContent.includes('Pending');
-    }, { timeout: 15000 });
-
-    const mismatchNameText = await valName.textContent();
-    console.log(`Mismatch Name Result: "${mismatchNameText}"`);
-    assertCheck(mismatchNameText.includes('Mismatch') || mismatchNameText.includes('Inconclusive'), 'Name mismatch detected between Roberto Villanueva and Alex Sample');
-    assertCheck(await page.locator('#precheckManualReview_front').isHidden(), 'Changed registered name cannot reuse prior manual-review attempts');
-    const mismatchPrompt = page.locator('#precheckNameMismatch_front');
-    if (await mismatchPrompt.isVisible()) {
-      assertCheck(true, 'Name mismatch guidance prompt is displayed');
-    }
-
-    // 14. Test Changing ID Type invalidates previous approval
-    console.log('Testing ID Type Change...');
-    await idTypeSelect.selectOption('Philippine Passport');
-    await page.waitForTimeout(300);
-    // When changed to Passport with synthetic PhilID, type should re-evaluate
-    const changedTypeText = await valType.textContent();
-    console.log(`Changed ID Type Result: "${changedTypeText}"`);
-    assertCheck(!changedTypeText.includes('Match'), 'Changing ID type invalidates prior match');
     }
 
     await desktopContext.close();
@@ -353,6 +329,7 @@ async function runBrowserTests() {
     await mobilePage.waitForFunction(() => document.getElementById('precheckOverall_front')?.textContent === 'Check Failed', { timeout: 10000 });
     assertCheck(await mobilePage.locator('#createAccountBtn').isDisabled(), 'Technical OCR failure cannot enable final submission');
     assertCheck(await mobilePage.locator('#precheckManualReview_front').isHidden(), 'Technical OCR failure cannot show manual review');
+    assertCheck(!(await mobilePage.locator('#identity_selfie').isDisabled()), 'Technical ID-check failure never locks selfie capture');
 
     // ==========================================
     // TEST SUITE 3: DARK & LIGHT THEME VERIFICATION

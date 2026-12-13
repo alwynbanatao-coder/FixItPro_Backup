@@ -42,21 +42,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         $cid = (int)($_POST['complaint_id'] ?? 0);
         $newStatus  = $_POST['status'] ?? 'open';
         $adminNotes = trim($_POST['admin_notes'] ?? '');
-        $allowed    = ['open','under_review','upheld','not_upheld','resolved','dismissed'];
-        if ($cid <= 0 || !in_array($newStatus, $allowed, true) || (in_array($newStatus, ['upheld','not_upheld','resolved','dismissed'], true) && $adminNotes === '')) {
+        $terminalStatuses = ['upheld','not_upheld','resolved','dismissed'];
+        if ($cid <= 0 || !in_array($newStatus, ['open','under_review', ...$terminalStatuses], true) || mb_strlen($adminNotes) > 1000 || (in_array($newStatus, $terminalStatuses, true) && $adminNotes === '')) {
             $error = 'Choose a valid status and provide resolution rationale notes for finalized decisions.';
         } else {
             try {
                 $pdo->beginTransaction();
-                $beforeStmt = $pdo->prepare('SELECT status,admin_notes,complaint_type,dispute_scope,complainant_id,against_id,booking_id FROM complaints WHERE id=? FOR UPDATE');
+                $beforeStmt = $pdo->prepare('SELECT status,admin_notes,resolved_by,resolved_at,resolution_notes,complaint_type,dispute_scope,complainant_id,against_id,booking_id FROM complaints WHERE id=? FOR UPDATE');
                 $beforeStmt->execute([$cid]);
                 $before = $beforeStmt->fetch();
                 if (!$before) {
                     throw new RuntimeException('Complaint not found.');
                 }
+                $transitions = [
+                    'open' => ['under_review', 'upheld', 'not_upheld', 'resolved', 'dismissed'],
+                    'under_review' => ['upheld', 'not_upheld', 'resolved', 'dismissed'],
+                ];
+                if (!in_array($newStatus, $transitions[$before['status']] ?? [], true)) {
+                    throw new DomainException('This complaint has already reached a final outcome or the requested status transition is not allowed.');
+                }
                 $savedNotes = $adminNotes !== '' ? $adminNotes : null;
-                $pdo->prepare('UPDATE complaints SET status=?,admin_notes=?,updated_at=NOW() WHERE id=?')->execute([$newStatus, $savedNotes, $cid]);
-                recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'complaint.' . $newStatus, 'complaint', $cid, $savedNotes, ['status'=>$before['status'],'admin_notes'=>$before['admin_notes']], ['status'=>$newStatus,'admin_notes'=>$savedNotes]);
+                $isTerminal = in_array($newStatus, $terminalStatuses, true);
+                $adminId = (int)$_SESSION['user_id'];
+                $pdo->prepare('UPDATE complaints SET status=?,admin_notes=?,resolved_by=?,resolved_at=IF(?,NOW(),NULL),resolution_notes=?,updated_at=NOW() WHERE id=?')
+                    ->execute([$newStatus, $savedNotes, $isTerminal ? $adminId : null, $isTerminal ? 1 : 0, $isTerminal ? $savedNotes : null, $cid]);
+                $afterStmt = $pdo->prepare('SELECT status,admin_notes,resolved_by,resolved_at,resolution_notes FROM complaints WHERE id=?');
+                $afterStmt->execute([$cid]);
+                $after = $afterStmt->fetch(PDO::FETCH_ASSOC);
+                recordAdminAudit(
+                    $pdo,
+                    $adminId,
+                    'complaint.' . $newStatus,
+                    'complaint',
+                    $cid,
+                    $savedNotes,
+                    ['status'=>$before['status'],'admin_notes'=>$before['admin_notes'],'resolved_by'=>$before['resolved_by'],'resolved_at'=>$before['resolved_at'],'resolution_notes'=>$before['resolution_notes']],
+                    $after
+                );
 
                 // Only general disputes count toward automatic customer booking restriction.
                 // Cash discrepancy reports are reviewed separately without automatic suspension.
@@ -76,13 +98,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                         $restrStmt = $pdo->prepare("UPDATE users SET booking_restricted_until = DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id = ?");
                         $restrStmt->execute([$days, $againstUser['id']]);
                         recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'user.restrict_booking', 'user', $againstUser['id'], "Automatic {$days}-day booking restriction triggered by {$upheldCount} upheld dispute reports.", null, ['booking_restricted_until' => date('Y-m-d H:i:s', strtotime("+{$days} days"))]);
-                    } elseif ($before['status'] === 'upheld' && $newStatus !== 'upheld') {
-                        // Outcome reversed: if customer now has fewer than 3 upheld complaints, lift the restriction
-                        if ($upheldCount < 3 && !empty($againstUser['booking_restricted_until'])) {
-                            $restrStmt = $pdo->prepare("UPDATE users SET booking_restricted_until = NULL WHERE id = ?");
-                            $restrStmt->execute([$againstUser['id']]);
-                            recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'user.lift_restriction_reversed', 'user', $againstUser['id'], "Automatic booking restriction lifted after complaint #{$cid} outcome reversed from upheld to {$newStatus} (remaining upheld disputes: {$upheldCount}).", ['booking_restricted_until' => $againstUser['booking_restricted_until']], ['booking_restricted_until' => null]);
-                        }
                     }
                 }
 
@@ -103,7 +118,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 flash('success', 'Complaint #' . $cid . ' updated to ' . ucfirst(str_replace('_', ' ', $newStatus)) . '.');
             } catch (Throwable $exception) {
                 if ($pdo->inTransaction()) $pdo->rollBack();
-                $error = $exception instanceof RuntimeException ? $exception->getMessage() : 'Unable to update this complaint.';
+                $error = $exception instanceof DomainException || $exception instanceof RuntimeException ? $exception->getMessage() : 'Unable to update this complaint.';
             }
             if (!$error) redirect('/admin/complaints.php?' . http_build_query(['tab'=>'complaints','status'=>$statusFilter,'q'=>$search,'page'=>$page]));
         }
@@ -159,18 +174,47 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     // 3. Dismiss Review Report
     elseif ($action === 'dismiss_report') {
         $reportId = (int)($_POST['report_id'] ?? 0);
+        $resolutionNotes = trim((string)($_POST['resolution_notes'] ?? ''));
         if ($reportId > 0) {
-            $repStmt = $pdo->prepare('SELECT reported_by, review_id FROM review_reports WHERE id = ?');
-            $repStmt->execute([$reportId]);
-            $repRow = $repStmt->fetch(PDO::FETCH_ASSOC);
-            $pdo->prepare('UPDATE review_reports SET status = "dismissed" WHERE id = ?')->execute([$reportId]);
-            recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'review_report.dismissed', 'review_report', $reportId, 'Admin dismissed review dispute report.', ['status' => 'pending'], ['status' => 'dismissed']);
-            if ($repRow && !empty($repRow['reported_by'])) {
-                $reporterId = (int)$repRow['reported_by'];
-                $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id")
-                    ->execute([$reporterId, 'Review report dismissed', "An administrator reviewed your report (#{$reportId}) and kept the review visible.", "review_report:{$reportId}:dismissed:{$reporterId}"]);
+            try {
+                if (mb_strlen($resolutionNotes) > 1000) throw new InvalidArgumentException('Resolution rationale must be 1,000 characters or fewer.');
+                $pdo->beginTransaction();
+                $repStmt = $pdo->prepare('SELECT id,reported_by,review_id,status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE id=? FOR UPDATE');
+                $repStmt->execute([$reportId]);
+                $repRow = $repStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$repRow || $repRow['status'] !== 'pending') {
+                    throw new DomainException('This review report has already been resolved or is no longer available.');
+                }
+                $adminId = (int)$_SESSION['user_id'];
+                $savedResolutionNotes = $resolutionNotes !== '' ? $resolutionNotes : 'Report dismissed after review; the customer review remains visible.';
+                $resolveReport = $pdo->prepare("UPDATE review_reports SET status='dismissed',resolved_by=?,resolved_at=NOW(),resolution_notes=? WHERE id=? AND status='pending'");
+                $resolveReport->execute([$adminId, $savedResolutionNotes, $reportId]);
+                if ($resolveReport->rowCount() !== 1) throw new DomainException('This review report has already been resolved.');
+                $afterStmt = $pdo->prepare('SELECT status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE id=?');
+                $afterStmt->execute([$reportId]);
+                recordAdminAudit(
+                    $pdo,
+                    $adminId,
+                    'review_report.dismissed',
+                    'review_report',
+                    $reportId,
+                    $savedResolutionNotes,
+                    ['status'=>$repRow['status'],'resolved_by'=>$repRow['resolved_by'],'resolved_at'=>$repRow['resolved_at'],'resolution_notes'=>$repRow['resolution_notes']],
+                    $afterStmt->fetch(PDO::FETCH_ASSOC)
+                );
+                if (!empty($repRow['reported_by'])) {
+                    $reporterId = (int)$repRow['reported_by'];
+                    $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id")
+                        ->execute([$reporterId, 'Review report dismissed', "An administrator reviewed your report (#{$reportId}) and kept the review visible.", "review_report:{$reportId}:dismissed:{$reporterId}"]);
+                }
+                $pdo->commit();
+                flash('success', 'Review report dismissed and reporter notified.');
+            } catch (Throwable $exception) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                flash('error', $exception instanceof DomainException || $exception instanceof InvalidArgumentException ? $exception->getMessage() : 'Unable to dismiss this review report.');
             }
-            flash('success', 'Review report dismissed and reporter notified.');
+        } else {
+            flash('error', 'Select a valid review report to dismiss.');
         }
         redirect('/admin/complaints.php?' . http_build_query(['tab'=>'reports','status'=>$_GET['status'] ?? 'pending']));
     }
@@ -204,35 +248,78 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     // 4. Remove / Hide Review from Report
     elseif ($action === 'remove_review') {
         $reportId = (int)($_POST['report_id'] ?? 0);
+        $resolutionNotes = trim((string)($_POST['resolution_notes'] ?? ''));
         if ($reportId > 0) {
-            $stmt = $pdo->prepare('SELECT review_id, reported_by FROM review_reports WHERE id = ?');
-            $stmt->execute([$reportId]);
-            $repMeta = $stmt->fetch(PDO::FETCH_ASSOC);
-            $reviewId = (int)($repMeta['review_id'] ?? 0);
-            $reporterId = (int)($repMeta['reported_by'] ?? 0);
-            if ($reviewId > 0) {
-                $pdo->prepare('UPDATE review_reports SET status = "removed" WHERE id = ?')->execute([$reportId]);
-                $pdo->prepare('UPDATE reviews SET is_hidden = 1 WHERE id = ?')->execute([$reviewId]);
+            try {
+                if (mb_strlen($resolutionNotes) > 1000) throw new InvalidArgumentException('Resolution rationale must be 1,000 characters or fewer.');
+                $metaStmt = $pdo->prepare('SELECT review_id FROM review_reports WHERE id=?');
+                $metaStmt->execute([$reportId]);
+                $reviewId = (int)$metaStmt->fetchColumn();
+                if ($reviewId <= 0) throw new DomainException('This review report is no longer available.');
 
-                // Recalculate worker average rating from remaining visible reviews
-                $wStmt = $pdo->prepare('SELECT worker_id FROM reviews WHERE id = ?');
-                $wStmt->execute([$reviewId]);
-                $workerUserId = (int)$wStmt->fetchColumn();
-                $newAvg = 0.00;
-                if ($workerUserId > 0) {
-                    require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
-                    SpecificQuoteReviewService::recalculateWorkerAvgRating($pdo, $workerUserId);
-                    $newAvg = (float)$pdo->query("SELECT COALESCE(avg_rating, 0.00) FROM worker_profiles WHERE user_id = $workerUserId")->fetchColumn();
+                $pdo->beginTransaction();
+                $reviewStmt = $pdo->prepare('SELECT id,worker_id,is_hidden FROM reviews WHERE id=? FOR UPDATE');
+                $reviewStmt->execute([$reviewId]);
+                $review = $reviewStmt->fetch(PDO::FETCH_ASSOC);
+                if (!$review) throw new DomainException('The reported review no longer exists.');
+                $pendingStmt = $pdo->prepare("SELECT id,reported_by,status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE review_id=? AND status='pending' FOR UPDATE");
+                $pendingStmt->execute([$reviewId]);
+                $pendingReports = $pendingStmt->fetchAll(PDO::FETCH_ASSOC);
+                if (!array_filter($pendingReports, static fn(array $row): bool => (int)$row['id'] === $reportId)) {
+                    throw new DomainException('This review report has already been resolved.');
                 }
 
-                if ($reporterId > 0) {
-                    $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id")
-                        ->execute([$reporterId, 'Reported review removed', "An administrator upheld your report (#{$reportId}), hid the review, and updated your rating.", "review_report:{$reportId}:removed:{$reporterId}"]);
+                $adminId = (int)$_SESSION['user_id'];
+                $savedResolutionNotes = $resolutionNotes !== '' ? $resolutionNotes : 'Review removed after administrator review.';
+                $pdo->prepare('UPDATE reviews SET is_hidden=1 WHERE id=?')->execute([$reviewId]);
+
+                $reportUpdate = $pdo->prepare("UPDATE review_reports SET status='removed',resolved_by=?,resolved_at=NOW(),resolution_notes=? WHERE id=? AND status='pending'");
+                $reportAfter = $pdo->prepare('SELECT status,resolved_by,resolved_at,resolution_notes FROM review_reports WHERE id=?');
+                $notifyReporter = $pdo->prepare("INSERT INTO notifications(user_id,title,message,type,dedupe_key) VALUES (?,?,?,'complaint',?) ON DUPLICATE KEY UPDATE id=id");
+                foreach ($pendingReports as $pendingReport) {
+                    $pendingId = (int)$pendingReport['id'];
+                    $reportUpdate->execute([$adminId, $savedResolutionNotes, $pendingId]);
+                    if ($reportUpdate->rowCount() !== 1) throw new RuntimeException('A review report changed while it was being resolved.');
+                    $reportAfter->execute([$pendingId]);
+                    recordAdminAudit(
+                        $pdo,
+                        $adminId,
+                        'review_report.removed',
+                        'review_report',
+                        $pendingId,
+                        $savedResolutionNotes,
+                        ['status'=>$pendingReport['status'],'resolved_by'=>$pendingReport['resolved_by'],'resolved_at'=>$pendingReport['resolved_at'],'resolution_notes'=>$pendingReport['resolution_notes']],
+                        $reportAfter->fetch(PDO::FETCH_ASSOC)
+                    );
+                    if ((int)$pendingReport['reported_by'] > 0) {
+                        $reporterId = (int)$pendingReport['reported_by'];
+                        $notifyReporter->execute([$reporterId, 'Reported review removed', "An administrator upheld your report (#{$pendingId}) and removed the review from public ratings.", "review_report:{$pendingId}:removed:{$reporterId}"]);
+                    }
                 }
 
-                recordAdminAudit($pdo, (int)$_SESSION['user_id'], 'review.removed', 'review', $reviewId, "Admin removed review #{$reviewId} via report #{$reportId}; recalculated worker #{$workerUserId} rating to {$newAvg}.", ['is_hidden' => 0], ['is_hidden' => 1, 'worker_avg_rating' => $newAvg]);
-                flash('success', 'Review removed and hidden from public display. Worker rating recalculated and reporter notified.');
+                require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+                SpecificQuoteReviewService::recalculateWorkerAvgRating($pdo, (int)$review['worker_id']);
+                $averageStmt = $pdo->prepare('SELECT COALESCE(avg_rating,0.00) FROM worker_profiles WHERE user_id=?');
+                $averageStmt->execute([(int)$review['worker_id']]);
+                $newAvg = (float)$averageStmt->fetchColumn();
+                recordAdminAudit(
+                    $pdo,
+                    $adminId,
+                    'review.removed',
+                    'review',
+                    $reviewId,
+                    $savedResolutionNotes,
+                    ['is_hidden'=>(int)$review['is_hidden']],
+                    ['is_hidden'=>1,'worker_avg_rating'=>$newAvg,'resolved_report_ids'=>array_map(static fn(array $row): int => (int)$row['id'], $pendingReports)]
+                );
+                $pdo->commit();
+                flash('success', 'Review removed; all pending reports were resolved and the worker rating recalculated.');
+            } catch (Throwable $exception) {
+                if ($pdo->inTransaction()) $pdo->rollBack();
+                flash('error', $exception instanceof DomainException || $exception instanceof InvalidArgumentException ? $exception->getMessage() : 'Unable to remove this review. No moderation changes were saved.');
             }
+        } else {
+            flash('error', 'Select a valid review report to remove.');
         }
         redirect('/admin/complaints.php?' . http_build_query(['tab'=>'reports','status'=>$_GET['status'] ?? 'pending']));
     }
@@ -357,7 +444,7 @@ if ($currentTab === 'complaints') {
 // ── Tab 2: Review Reports Data ──────────────────────────────
 $reports = [];
 $reportStatusFilter = $_GET['status'] ?? 'pending';
-$allowedReportStatus = ['pending', 'dismissed', 'removed'];
+$allowedReportStatus = ['pending', 'upheld', 'not_upheld', 'resolved', 'dismissed', 'removed'];
 if (!in_array($reportStatusFilter, $allowedReportStatus, true)) {
     $reportStatusFilter = 'pending';
 }
@@ -527,6 +614,8 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
   $badges = [
     'open'         => ['label'=>'Open',         'color'=>'#EF4444', 'icon'=>svgIconColored('dot', '#EF4444', 16)],
     'under_review' => ['label'=>'Under Review',  'color'=>'#F59E0B', 'icon'=>svgIconColored('dot', '#F59E0B', 16)],
+    'upheld'       => ['label'=>'Upheld',        'color'=>'#059669', 'icon'=>svgIconColored('dot', '#059669', 16)],
+    'not_upheld'   => ['label'=>'Not Upheld',    'color'=>'#64748B', 'icon'=>svgIconColored('dot', '#64748B', 16)],
     'resolved'     => ['label'=>'Resolved',      'color'=>'#10B981', 'icon'=>svgIconColored('dot', '#10B981', 16)],
     'dismissed'    => ['label'=>'Dismissed',     'color'=>'#8B949E', 'icon'=>svgIconColored('dot', '#8B949E', 16)],
   ];
@@ -881,6 +970,9 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
     <label for="report-status-filter" style="font-size:.875rem; color:var(--text-muted);">Status Filter</label>
     <select id="report-status-filter" name="status" class="form-control" style="max-width:180px;" onchange="this.form.submit()">
       <option value="pending" <?= $reportStatusFilter === 'pending' ? 'selected' : '' ?>>Pending Review</option>
+      <option value="upheld" <?= $reportStatusFilter === 'upheld' ? 'selected' : '' ?>>Upheld</option>
+      <option value="not_upheld" <?= $reportStatusFilter === 'not_upheld' ? 'selected' : '' ?>>Not Upheld</option>
+      <option value="resolved" <?= $reportStatusFilter === 'resolved' ? 'selected' : '' ?>>Resolved</option>
       <option value="dismissed" <?= $reportStatusFilter === 'dismissed' ? 'selected' : '' ?>>Dismissed</option>
       <option value="removed" <?= $reportStatusFilter === 'removed' ? 'selected' : '' ?>>Removed / Hidden</option>
     </select>
@@ -938,11 +1030,12 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
               <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
               <input type="hidden" name="action" value="dismiss_report">
               <input type="hidden" name="report_id" value="<?= (int)$report['id'] ?>">
+              <input type="text" name="resolution_notes" class="form-control" maxlength="1000" placeholder="Optional resolution rationale" aria-label="Resolution rationale">
               <button type="submit" class="btn btn-sm btn-ghost" style="width:100%;">Dismiss</button>
             </form>
             <button type="button" class="btn btn-sm btn-danger remove-review-btn" data-report-id="<?= (int)$report['id'] ?>">Remove Review</button>
             <?php else: ?>
-            <span class="badge <?= $reportStatusFilter === 'dismissed' ? 'badge-success' : 'badge-danger' ?>"><?= ucfirst($reportStatusFilter) ?></span>
+            <span class="badge <?= in_array($reportStatusFilter, ['dismissed','not_upheld','resolved'], true) ? 'badge-neutral' : 'badge-danger' ?>"><?= e(ucwords(str_replace('_', ' ', $reportStatusFilter))) ?></span>
             <?php endif; ?>
           </div>
         </td>

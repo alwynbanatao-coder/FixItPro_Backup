@@ -1,7 +1,12 @@
 <?php
 // Run once on a fresh synthetic schema. Never accepts a configurable database name.
+// Guided mode expects a local PHP server started with identity_ocr_test_prepend.php.
 if (PHP_SAPI !== 'cli') exit(2);
-putenv('DB_NAME=skilledworker_backupdb_test');
+const IDENTITY_PHASE1_TEST_DB = 'fixitpro_identity_ocr_clean_test';
+if (!defined('AUTHORIZED_DATABASES')) {
+    define('AUTHORIZED_DATABASES', ['skilledworker_backupdb', 'skilledworker_backupdb_test', IDENTITY_PHASE1_TEST_DB]);
+}
+putenv('DB_NAME=' . IDENTITY_PHASE1_TEST_DB);
 putenv('DB_HOST=127.0.0.1');
 putenv('DB_PORT=3307');
 $guidedBaseUrl = ($argv[1] ?? '') === 'guided' ? (string)getenv('FIXITPRO_IDENTITY_TEST_URL') : '';
@@ -12,8 +17,10 @@ if (($argv[1] ?? '') === 'guided') {
         || ($urlParts['path'] ?? '') !== '/Skilledworkers2-backup-20261122') {
         throw new RuntimeException('Guided mode requires the isolated localhost identity test router URL.');
     }
-    $sessionDir = sys_get_temp_dir() . '/fixitpro_identity_test/sessions';
-    if (!is_dir($sessionDir)) mkdir($sessionDir, 0777, true);
+    $sessionDir = __DIR__ . '/../storage/private/sessions';
+    if (!is_dir($sessionDir) && !mkdir($sessionDir, 0700, true) && !is_dir($sessionDir)) {
+        throw new RuntimeException('Isolated identity test sessions are unavailable.');
+    }
     session_save_path($sessionDir);
 } else {
     session_save_path(sys_get_temp_dir());
@@ -22,12 +29,12 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/worker_profile_workflows.php';
 require_once __DIR__ . '/../includes/worker_identity_precheck.php';
 require_once __DIR__ . '/../includes/worker_identity_checks.php';
-$name = 'skilledworker_backupdb_test';
+$name = IDENTITY_PHASE1_TEST_DB;
 $pdo = new PDO('mysql:host=127.0.0.1;port=3307;dbname='.$name.';charset=utf8mb4', DB_USER, DB_PASS,
     [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES=>false]);
 function guarded(PDO $pdo): void {
     $v=$pdo->query('SELECT DATABASE() db,@@port port,@@datadir datadir')->fetch(PDO::FETCH_ASSOC);
-    if ($v['db']!=='skilledworker_backupdb_test' || (int)$v['port']!==3307
+    if ($v['db']!==IDENTITY_PHASE1_TEST_DB || (int)$v['port']!==3307
         || strcasecmp(rtrim(str_replace('/','\\',$v['datadir']),'\\'),'C:\\xampp\\mysql\\data')!==0)
         throw new RuntimeException('Refusing database write: test connection identity failed.');
 }
@@ -85,7 +92,7 @@ if (($argv[1] ?? '') === 'guided') {
         if ($registeredName==='') throw new RuntimeException('Synthetic worker unavailable for precheck.');
         $_SESSION['user_id']=$workerUserId;
         $_SESSION['user_role']='worker';
-        $key=workerIdentityPrecheckAttemptKey($workerUserId,$registeredName,'Philippine National ID','front');
+        $key=workerIdentityPrecheckAttemptKey($workerUserId,'front');
         $count=(int)($_SESSION['identity_precheck_attempts'][$key]['count']??0);
         $warmups=max(0,3-$count-1);
         $photos=[];
@@ -98,7 +105,7 @@ if (($argv[1] ?? '') === 'guided') {
             usleep(600000);
             $request=curl_init($guidedBaseUrl.'/api/validate_identity_precheck.php');
             curl_setopt_array($request,[CURLOPT_POST=>true,CURLOPT_RETURNTRANSFER=>true,CURLOPT_TIMEOUT=>30,
-                CURLOPT_COOKIE=>'PHPSESSID='.$sid,CURLOPT_HTTPHEADER=>['X-CSRF-TOKEN: '.$token],
+                CURLOPT_COOKIE=>session_name().'='.$sid,CURLOPT_HTTPHEADER=>['X-CSRF-TOKEN: '.$token],
                 CURLOPT_POSTFIELDS=>['csrf_token'=>$token,'document_type'=>'Philippine National ID',
                     'evidence_kind'=>'front','photo'=>new CURLFile($photo['tmp_name'],'image/png','synthetic.png')]]);
             $body=curl_exec($request);
@@ -122,6 +129,23 @@ if (($argv[1] ?? '') === 'guided') {
     $firstId=submitWorkerIdentityEvidence($pdo,$userId,$input,$dark);
     $groupQuery=$pdo->prepare('SELECT submission_group FROM worker_verifications WHERE id=?');
     $groupQuery->execute([$firstId]);$oldGroup=$groupQuery->fetchColumn();
+    $historyQuery=$pdo->prepare('SELECT status,recommendation,attempt_count,escalated_at,escalation_reason,attempt_logs_json
+        FROM worker_identity_prechecks WHERE worker_id=? AND submission_group=?');
+    $historyQuery->execute([$profileId,$oldGroup]);$history=$historyQuery->fetch(PDO::FETCH_ASSOC);
+    $attemptLogs=is_array($history) ? json_decode((string)$history['attempt_logs_json'],true) : null;
+    checkIdentity(($history['status']??'')==='ready_for_review' && ($history['recommendation']??'')==='review'
+        && (int)($history['attempt_count']??0)===3 && !empty($history['escalated_at'])
+        && trim((string)($history['escalation_reason']??''))!=='',
+        'three failed OCR attempts persist escalation state and reason with the submitted evidence');
+    checkIdentity(is_array($attemptLogs) && count($attemptLogs)===3
+        && count(array_filter($attemptLogs,static function($log): bool {
+            if (!is_array($log) || !is_string($log['image_path']??null)
+                || !is_string($log['timestamp']??null) || !is_array($log['failed_checks']??null)
+                || !is_string($log['ocr_text']??null)) return false;
+            try { profileUploadFile($log['image_path'],'verifications'); return true; }
+            catch (Throwable $error) { return false; }
+        }))===3,
+        'all three attempt photos, timestamps, OCR text, and failed checks persist for admin review');
     $screen=static function(int $workerProfileId,string $group) use($pdo): void {
         $query=$pdo->prepare('SELECT status,ocr_results FROM worker_identity_prechecks WHERE worker_id=? AND submission_group=?');
         $query->execute([$workerProfileId,$group]);
@@ -131,6 +155,10 @@ if (($argv[1] ?? '') === 'guided') {
         checkIdentity(!runWorkerIdentityAutomatedChecks($pdo,$workerProfileId,$group),'repeated screening does not duplicate findings or notices');
     };
     $screen($profileId,$oldGroup);
+    if (($argv[1] ?? '') === 'guided') {
+        echo "Isolated OCR escalation integration completed.\n";
+        exit;
+    }
     $q=$pdo->prepare('SELECT status,ocr_results FROM worker_identity_prechecks WHERE worker_id=? AND submission_group=?');
     $q->execute([$profileId,$oldGroup]);$oldCheck=$q->fetch(PDO::FETCH_ASSOC);
     checkIdentity(workerIdentityCanReplace($oldCheck,0),'manual-review submission allows a correction');
@@ -147,7 +175,7 @@ if (($argv[1] ?? '') === 'guided') {
             return parent::prepare($query,$options);
         }
     }
-    $fault=new GuidedFaultPDO('mysql:host=127.0.0.1;port=3307;dbname=fixitpro_identity_phase1_test;charset=utf8mb4',DB_USER,DB_PASS,
+    $fault=new GuidedFaultPDO('mysql:host=127.0.0.1;port=3307;dbname='.$name.';charset=utf8mb4',DB_USER,DB_PASS,
         [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION,PDO::ATTR_EMULATE_PREPARES=>false]);
     guarded($fault);
     $beforeFiles=glob(__DIR__.'/../assets/uploads/verifications/[a-f0-9]*.png') ?: [];

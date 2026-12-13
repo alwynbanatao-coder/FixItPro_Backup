@@ -12,13 +12,18 @@ CREATE TABLE IF NOT EXISTS worker_identity_prechecks (
   possible_duplicate TINYINT(1) NULL,
   authenticity_status ENUM('not_checked','unverified','requires_manual_review') NOT NULL DEFAULT 'not_checked',
   recommendation ENUM('none','review','resubmit') NOT NULL DEFAULT 'none',
+  attempt_count INT UNSIGNED NOT NULL DEFAULT 0,
+  escalated_at DATETIME NULL,
+  escalation_reason VARCHAR(1000) NULL,
+  attempt_logs_json LONGTEXT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP NULL DEFAULT NULL,
   PRIMARY KEY (id),
   UNIQUE KEY uq_worker_identity_precheck_group (worker_id,submission_group),
   CONSTRAINT fk_identity_precheck_worker FOREIGN KEY (worker_id) REFERENCES worker_profiles(id) ON DELETE CASCADE,
   CONSTRAINT chk_identity_quality_json CHECK (image_quality_results IS NULL OR JSON_VALID(image_quality_results)),
-  CONSTRAINT chk_identity_ocr_json CHECK (ocr_results IS NULL OR JSON_VALID(ocr_results))
+  CONSTRAINT chk_identity_ocr_json CHECK (ocr_results IS NULL OR JSON_VALID(ocr_results)),
+  CONSTRAINT chk_identity_attempt_logs_json CHECK (attempt_logs_json IS NULL OR JSON_VALID(attempt_logs_json))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS worker_identity_precheck_events (

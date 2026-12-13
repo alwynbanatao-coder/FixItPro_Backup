@@ -1328,6 +1328,18 @@ window.SW = {
 
   // ── Complaint & Dispute Dialog ──────────────────────────────
   window.fileComplaint = async function(bookingId, title = 'Booking', specificQuote = false) {
+    const role = window.APP_USER_ROLE;
+    const serviceIssueOption = '<option value="other">Service Issue / Other Dispute</option>';
+    const scamOption = '<option value="scam">Scam / Fraudulent Pricing (Evidence Required)</option>';
+    const commonOptions = serviceIssueOption + scamOption;
+    const noShowOptions = role === 'customer'
+      ? '<option value="worker_no_show">Worker No-Show (accepted booking, 30+ minutes late)</option>'
+      : role === 'worker'
+        ? '<option value="ghosting">Customer No-Show (worker arrival verified)</option>'
+        : '';
+    const complaintOptions = specificQuote || !noShowOptions
+      ? commonOptions
+      : serviceIssueOption + noShowOptions + scamOption;
     const { value: formValues } = await SwalDark.fire({
       title: 'Report Issue / File Dispute',
       customClass: { popup: 'complaint-popup' },
@@ -1346,9 +1358,7 @@ window.SW = {
             if (scNote) scNote.style.display = (val === 'ghosting') ? 'block' : 'none';
             if (noShowNote) noShowNote.style.display = (val === 'worker_no_show') ? 'block' : 'none';
           ">
-            ${specificQuote
-              ? '<option value="other">Service Issue / Other Dispute</option><option value="scam">Scam / Fraudulent Pricing (Evidence Required)</option>'
-              : '<option value="other">Service Issue / Other Dispute</option><option value="ghosting">Customer No-Show (worker arrival verified)</option><option value="worker_no_show">Worker No-Show (accepted booking, 30+ minutes late)</option><option value="scam">Scam / Fraudulent Pricing (Evidence Required)</option>'}
+            ${complaintOptions}
           </select>
         </div>
         <div id="swal-dispute-ghost-note" style="display:none;text-align:left;margin-bottom:0.75rem;background:rgba(239,68,68,0.1);padding:6px 10px;border-radius:6px;font-size:0.78rem;color:#EF4444;align-items:center;gap:6px;">

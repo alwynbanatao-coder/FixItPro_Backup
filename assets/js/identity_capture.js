@@ -21,9 +21,65 @@ const precheckState = {
     canSubmit: false,
     file: null,
     manualReview: false,
-    mismatch: false
+    mismatch: false,
+    status: 'pending',
+    attemptCount: 0,
+    escalated: false,
+    documentType: '',
+    firstName: '',
+    lastName: ''
   }
 };
+
+function frontCheckLocked() {
+  return precheckState.front.escalated
+    || (precheckState.front.attemptCount >= 3
+      && (precheckState.front.status === 'passed' || precheckState.front.status === 'attempt_limit_reached'));
+}
+
+function setPrecheckNotice(kind, status, message) {
+  const notice = document.getElementById('precheckStateNotice_' + kind);
+  if (!notice) return;
+  notice.textContent = message || '';
+  notice.className = 'precheck-state-notice' + (status ? ' status-' + status : '');
+  notice.hidden = !message;
+}
+
+function syncFrontAttemptControls() {
+  const retake = document.querySelector('#identitySlot_front .identity-retake');
+  const retakeLabel = retake ? retake.querySelector('.identity-retake-label') : null;
+  const cameraButton = document.querySelector('#identitySlot_front .identity-camera-button');
+  const manualUpload = document.querySelector('#identitySlot_front .identity-manual');
+  const locked = frontCheckLocked();
+  if (retakeLabel) {
+    const remaining = Math.max(0, 3 - precheckState.front.attemptCount);
+    retakeLabel.textContent = precheckState.front.status === 'inconclusive_retry'
+      ? `Retake Photo (${remaining} ${remaining === 1 ? 'try' : 'tries'} left)`
+      : 'Retake Photo';
+  }
+  if (retake) {
+    retake.disabled = locked;
+    if (locked) retake.hidden = true;
+  }
+  if (cameraButton) {
+    cameraButton.disabled = locked;
+    if (locked) cameraButton.hidden = true;
+  }
+  if (manualUpload && locked) manualUpload.hidden = true;
+}
+
+function restoreLockedFrontFile() {
+  const input = document.getElementById('identity_front');
+  if (!input || !precheckState.front.file) return;
+  try {
+    const files = new DataTransfer();
+    files.items.add(precheckState.front.file);
+    input.files = files.files;
+    updateIdentityPreview('front');
+  } catch (error) {
+    console.warn('Could not restore the checked ID photo after escalation.');
+  }
+}
 
 function formatKind(kind) {
   switch (kind) {
@@ -72,29 +128,27 @@ function updateSubmitButtonState() {
     return;
   }
 
-  // If front image is present and precheck is currently running, disable submit
-  if (precheckState.front.running) {
-    submitBtn.disabled = true;
-    return;
-  }
-
-  // If front file exists and precheck completed but cannot submit, disable submit
-  if (precheckState.front.file && !precheckState.front.canSubmit) {
-    submitBtn.disabled = true;
-    return;
-  }
-
-  submitBtn.disabled = false;
+  const frontInput = document.getElementById('identity_front');
+  const selfieInput = document.getElementById('identity_selfie');
+  const hasFront = !!(frontInput && frontInput.files && frontInput.files.length);
+  const hasSelfie = !!(selfieInput && selfieInput.files && selfieInput.files.length);
+  submitBtn.disabled = precheckState.front.running
+    || precheckState.front.canSubmit !== true
+    || !hasFront
+    || !hasSelfie;
 }
 
 function resetPrecheckUI(kind) {
   if (kind !== 'front') return;
+  if (frontCheckLocked()) return;
   precheckSeq++;
   precheckState.front.running = false;
   precheckState.front.canSubmit = false;
   precheckState.front.file = null;
   precheckState.front.manualReview = false;
   precheckState.front.mismatch = false;
+  precheckState.front.status = 'pending';
+  precheckState.front.attemptCount = 0;
 
   const wrap = document.getElementById('identityPrecheckWrap_' + kind);
   if (wrap) wrap.hidden = true;
@@ -119,6 +173,13 @@ function resetPrecheckUI(kind) {
     msg.textContent = '';
     msg.className = 'precheck-message';
   }
+  setPrecheckNotice(kind, '', '');
+  syncFrontAttemptControls();
+
+  const attemptNotice = document.getElementById('precheckAttemptCount_' + kind);
+  if (attemptNotice) {
+    attemptNotice.textContent = 'Only new photos that pass the quality check use one of your 3 attempts.';
+  }
 
   const manualPrompt = document.getElementById('precheckManualReview_' + kind);
   if (manualPrompt) manualPrompt.hidden = true;
@@ -131,6 +192,11 @@ function resetPrecheckUI(kind) {
 
 async function runIdentityPrecheck(kind, file) {
   if (kind !== 'front' || !file) return;
+  if (frontCheckLocked()) {
+    restoreLockedFrontFile();
+    setIdentityStatus('The three ID-check attempts are complete. Submit the checked ID and your selfie for administrator review.', 'warning');
+    return;
+  }
 
   const wrap = document.getElementById('identityPrecheckWrap_' + kind);
   if (wrap) wrap.hidden = false;
@@ -148,8 +214,10 @@ async function runIdentityPrecheck(kind, file) {
       msg.textContent = 'Please choose your ID type above so we can verify this photo.';
       msg.className = 'precheck-message status-retake_required';
     }
+    setPrecheckNotice(kind, 'check_error', 'Select your Government ID type before checking this photo. No attempt has been used.');
     precheckState.front.file = file;
     precheckState.front.canSubmit = false;
+    precheckState.front.status = 'check_error';
     updateSubmitButtonState();
     return;
   }
@@ -181,6 +249,12 @@ async function runIdentityPrecheck(kind, file) {
     msg.textContent = 'Analyzing ID photo quality, document type, and registered name…';
     msg.className = 'precheck-message status-checking';
   }
+
+  const attemptNotice = document.getElementById('precheckAttemptCount_' + kind);
+  if (attemptNotice) {
+    attemptNotice.textContent = `Checking photo. ${precheckState.front.attemptCount} of 3 attempts used.`;
+  }
+  setPrecheckNotice(kind, 'checking', 'Checking photo quality, Government ID Type, and Registered Name.');
 
   const manualPrompt = document.getElementById('precheckManualReview_' + kind);
   if (manualPrompt) manualPrompt.hidden = true;
@@ -239,6 +313,12 @@ async function runIdentityPrecheck(kind, file) {
         msg.textContent = errText + ' Please retry the photo check.';
         msg.className = 'precheck-message status-retake_required';
       }
+      precheckState.front.status = 'check_error';
+      precheckState.front.canSubmit = false;
+      setPrecheckNotice(kind, 'check_error', `${errText} No attempt was confirmed; retry the photo check.`);
+      if (attemptNotice) {
+        attemptNotice.textContent = 'The check count could not be confirmed. Retry the photo check when the service is available.';
+      }
       ['quality', 'type', 'name'].forEach(item => {
         const el = document.getElementById(`precheckVal_${item}_${kind}`);
         if (el) {
@@ -263,9 +343,37 @@ async function runIdentityPrecheck(kind, file) {
         msg.textContent = data.error || 'Validation error.';
         msg.className = 'precheck-message status-retake_required';
       }
+      precheckState.front.status = 'check_error';
+      precheckState.front.canSubmit = false;
+      setPrecheckNotice(kind, 'check_error', data.error || 'The ID photo could not be checked. Please retry.');
+      if (attemptNotice) {
+        attemptNotice.textContent = 'The check count could not be confirmed. Retry the photo check when the service is available.';
+      }
       precheckState.front.canSubmit = false;
       updateSubmitButtonState();
       return;
+    }
+
+    const resultStatus = ['quality_retry', 'inconclusive_retry', 'duplicate_retry', 'attempt_limit_reached', 'escalated', 'passed', 'check_error'].includes(data.status)
+      ? data.status : 'check_error';
+    const reportedAttemptCount = Number(data.attempt_count ?? data.attempt);
+    precheckState.front.status = resultStatus;
+    precheckState.front.attemptCount = Number.isInteger(reportedAttemptCount)
+      ? Math.max(0, Math.min(3, reportedAttemptCount)) : 0;
+    precheckState.front.canSubmit = data.can_submit === true
+      && (resultStatus === 'passed' || resultStatus === 'escalated');
+    precheckState.front.manualReview = data.manual_review_available === true;
+    precheckState.front.escalated = resultStatus === 'escalated';
+    if (resultStatus === 'passed' || resultStatus === 'escalated') {
+      precheckState.front.documentType = data.document_type?.selected || identityType?.value || '';
+      precheckState.front.firstName = document.getElementById('first_name')?.value || '';
+      precheckState.front.lastName = document.getElementById('last_name')?.value || '';
+      if (frontCheckLocked()) {
+        const firstName = document.getElementById('first_name');
+        const lastName = document.getElementById('last_name');
+        if (firstName) firstName.readOnly = true;
+        if (lastName) lastName.readOnly = true;
+      }
     }
 
     // Quality badge
@@ -295,42 +403,81 @@ async function runIdentityPrecheck(kind, file) {
       valName.textContent = nameText;
       valName.className = 'precheck-item-val status-' + (data.name.status || 'inconclusive');
     }
+    if (resultStatus === 'quality_retry' || resultStatus === 'check_error' || resultStatus === 'attempt_limit_reached') {
+      [['type', 'Government ID Type'], ['name', 'Registered Name']].forEach(([item, label]) => {
+        const element = document.getElementById(`precheckVal_${item}_${kind}`);
+        if (element) {
+          element.textContent = resultStatus === 'quality_retry' || resultStatus === 'attempt_limit_reached' ? 'Not checked' : 'Unavailable';
+          element.className = 'precheck-item-val status-inconclusive';
+          element.removeAttribute('title');
+        }
+      });
+    }
 
-    // Overall Status and Guidance
-    if (data.can_submit) {
-      if (overall) {
-        overall.textContent = data.manual_review_available ? 'Manual Review Eligible' : 'Passed';
-        overall.className = 'identity-precheck-overall status-' + (data.manual_review_available ? 'inconclusive' : 'match');
-      }
-    } else {
-      if (overall) {
-        overall.textContent = 'Action Required';
-        overall.className = 'identity-precheck-overall status-retake_required';
-      }
+    const statusLabels = {
+      quality_retry: 'Unclear Photo',
+      inconclusive_retry: `Inconclusive (${precheckState.front.attemptCount}/3)`,
+      duplicate_retry: 'Photo Already Checked',
+      attempt_limit_reached: 'Attempt Limit Reached',
+      escalated: 'Escalated to Admin',
+      passed: 'Passed',
+      check_error: 'Check Failed'
+    };
+    if (overall) {
+      overall.textContent = statusLabels[resultStatus];
+      overall.className = 'identity-precheck-overall status-' + resultStatus;
+    }
+
+    const failedLabels = [];
+    if (data.failed_checks?.government_id_type) failedLabels.push('Government ID Type');
+    if (data.failed_checks?.registered_name) failedLabels.push('Registered Name');
+    const failedSummary = failedLabels.length ? failedLabels.join(' / ') : 'Government ID Type / Registered Name';
+    let noticeText = data.guidance || 'Review the ID photo check result.';
+    if (resultStatus === 'quality_retry') {
+      noticeText = 'Photo was too blurry or had glare. This did not count against your 3 attempts—please retake a clearer, well-lit photo.';
+    } else if (resultStatus === 'duplicate_retry') {
+      noticeText = 'This photo was already checked and does not use another attempt. Please provide a new clear photo to continue.';
+    } else if (resultStatus === 'attempt_limit_reached') {
+      noticeText = 'All three passing-quality ID checks are already used. Continue with the ID photo that was checked; no further OCR attempts are available.';
+    } else if (resultStatus === 'inconclusive_retry' && precheckState.front.attemptCount === 1) {
+      noticeText = `Attempt 1 of 3 failed: ${failedSummary} did not match. You have 2 attempts remaining before this verification is escalated to an admin.`;
+    } else if (resultStatus === 'inconclusive_retry' && precheckState.front.attemptCount === 2) {
+      noticeText = `Attempt 2 of 3 failed: ${failedSummary} did not match. You have 1 final attempt remaining—if the next attempt fails, your submission will be escalated to an admin for manual review.`;
+    } else if (resultStatus === 'escalated') {
+      noticeText = 'Maximum automated attempts (3/3) exceeded. Your ID could not be automatically verified and has been escalated for manual admin review. Ensure your selfie is captured and submit your application.';
+    } else if (resultStatus === 'passed') {
+      noticeText = 'All checks passed. Your ID is ready for submission.';
+    }
+    setPrecheckNotice(kind, resultStatus, noticeText);
+    if (attemptNotice) {
+      attemptNotice.textContent = resultStatus === 'quality_retry'
+        ? `${precheckState.front.attemptCount} of 3 attempts used. Photo-quality retries do not count.`
+        : `${precheckState.front.attemptCount} of 3 attempts used.`;
     }
 
     if (msg) {
       msg.textContent = data.guidance || '';
-      msg.className = 'precheck-message ' + (data.can_submit ? (data.manual_review_available ? 'status-inconclusive' : 'status-match') : 'status-retake_required');
+      msg.className = 'precheck-message status-' + resultStatus;
     }
 
     if (manualPrompt) {
-      manualPrompt.hidden = !data.manual_review_available;
+      manualPrompt.hidden = true;
     }
 
     if (mismatchPrompt) {
       mismatchPrompt.hidden = (data.name?.status !== 'mismatch');
     }
 
-    precheckState.front.canSubmit = !!data.can_submit;
-    precheckState.front.manualReview = !!data.manual_review_available;
     precheckState.front.mismatch = (data.document_type?.status === 'mismatch' || data.name?.status === 'mismatch');
     precheckState.front.checkedName = ((document.getElementById('first_name')?.value || '') + ' ' + (document.getElementById('last_name')?.value || '')).trim().toLowerCase();
 
+    syncFrontAttemptControls();
     updateSubmitButtonState();
   } catch (err) {
     if (currentSeq !== precheckSeq) return;
     precheckState.front.running = false;
+    precheckState.front.status = 'check_error';
+    precheckState.front.canSubmit = false;
     console.warn('Identity precheck request failed:', err);
     if (overall) {
       overall.textContent = 'Check Failed';
@@ -340,7 +487,12 @@ async function runIdentityPrecheck(kind, file) {
       msg.textContent = 'Could not reach pre-check service. Please retry the photo check.';
       msg.className = 'precheck-message status-retake_required';
     }
+    setPrecheckNotice(kind, 'check_error', 'Could not reach the ID check service. No attempt was confirmed; retry when the service is available.');
+    if (attemptNotice) {
+      attemptNotice.textContent = 'The check count could not be confirmed. Retry the photo check when the service is available.';
+    }
     precheckState.front.canSubmit = false;
+    syncFrontAttemptControls();
     updateSubmitButtonState();
   }
 }
@@ -383,6 +535,8 @@ function updateIdentityPreview(kind) {
     if (retakeBtn) retakeBtn.hidden = true;
     if (kind === 'front') resetPrecheckUI('front');
   }
+  if (kind === 'front') syncFrontAttemptControls();
+  updateSubmitButtonState();
 }
 
 function updateIdentityControls(resetFiles = false) {
@@ -409,7 +563,7 @@ function updateIdentityControls(resetFiles = false) {
     const input = document.getElementById('identity_' + kind);
     if (!slot || !input) return;
 
-    if (resetFiles) {
+    if (resetFiles && !(kind === 'front' && frontCheckLocked())) {
       input.value = '';
       updateIdentityPreview(kind);
       if (kind === 'front') resetPrecheckUI('front');
@@ -423,12 +577,15 @@ function updateIdentityControls(resetFiles = false) {
     input.required = worker && !!manual;
   });
 
+  syncFrontAttemptControls();
+  updateSubmitButtonState();
   if (resetFiles) {
     setIdentityStatus('Capture method changed. Please provide each required photo again.', 'info');
   }
 }
 
 async function openIdentityCamera(kind) {
+  if (kind === 'front' && frontCheckLocked()) return;
   stopIdentityCamera();
   const request = identityCameraRequest;
   setIdentityStatus(`Opening camera for ${formatKind(kind)}…`, 'info');
@@ -462,6 +619,7 @@ async function openIdentityCamera(kind) {
 
 document.querySelectorAll('.identity-camera-button').forEach(button => {
   button.addEventListener('click', () => {
+    if (button.dataset.kind === 'front' && frontCheckLocked()) return;
     identityOpener = button;
     openIdentityCamera(button.dataset.kind);
   });
@@ -491,6 +649,10 @@ if (capturePhotoBtn) {
         return;
       }
       const file = new File([blob], `identity-${kind}.jpg`, { type: 'image/jpeg' });
+      if (kind === 'front' && frontCheckLocked()) {
+        stopIdentityCamera();
+        return;
+      }
       const files = new DataTransfer();
       files.items.add(file);
       const input = document.getElementById('identity_' + kind);
@@ -515,6 +677,11 @@ identityKinds.forEach(kind => {
   const input = document.getElementById('identity_' + kind);
   if (input) {
     input.addEventListener('change', () => {
+      if (kind === 'front' && frontCheckLocked()) {
+        restoreLockedFrontFile();
+        setIdentityStatus('OCR retries are locked after escalation. Submit the checked ID and your selfie for administrator review.', 'warning');
+        return;
+      }
       updateIdentityPreview(kind);
       if (input.files && input.files.length) {
         setIdentityStatus(`${formatKind(kind)} file selected.`, 'success');
@@ -524,6 +691,7 @@ identityKinds.forEach(kind => {
       } else {
         if (kind === 'front') resetPrecheckUI('front');
       }
+      updateSubmitButtonState();
     });
   }
 });
@@ -533,6 +701,7 @@ document.addEventListener('click', event => {
   if (!retakeBtn) return;
   const kind = retakeBtn.dataset.kind || (retakeBtn.closest('.identity-slot')?.id?.replace('identitySlot_', ''));
   if (!kind) return;
+  if (kind === 'front' && frontCheckLocked()) return;
   const input = document.getElementById('identity_' + kind);
   if (input) {
     input.value = '';
@@ -543,6 +712,7 @@ document.addEventListener('click', event => {
   }
   updateIdentityPreview(kind);
   if (kind === 'front') resetPrecheckUI('front');
+  updateSubmitButtonState();
   setIdentityStatus('');
   const isManual = document.querySelector('input[name=capture_mode]:checked')?.value === 'manual';
   if (isManual && input) {
@@ -554,6 +724,11 @@ document.addEventListener('click', event => {
 
 if (identityType) {
   identityType.addEventListener('change', () => {
+    if (frontCheckLocked()) {
+      identityType.value = precheckState.front.documentType;
+      setIdentityStatus('The ID type used for the completed checks is locked for administrator review.', 'warning');
+      return;
+    }
     stopIdentityCamera();
     updateIdentityControls();
     const frontInput = document.getElementById('identity_front');
@@ -598,13 +773,21 @@ if (identityForm) {
       return;
     }
 
+    const frontInput = document.getElementById('identity_front');
+    const selfieInput = document.getElementById('identity_selfie');
+    if (!frontInput?.files?.length) {
+      event.preventDefault();
+      setIdentityStatus('Capture or upload your ID front before submitting.', 'warning');
+      return;
+    }
+
     if (precheckState.front.running) {
       event.preventDefault();
       setIdentityStatus('Please wait for the automated ID check to finish before submitting.', 'warning');
       return;
     }
 
-    if (precheckState.front.file && !precheckState.front.canSubmit) {
+    if (precheckState.front.canSubmit !== true) {
       event.preventDefault();
       setIdentityStatus('Please address the ID pre-check issues before submitting.', 'warning');
       const wrap = document.getElementById('identityPrecheckWrap_front');
@@ -612,18 +795,12 @@ if (identityForm) {
       return;
     }
 
-    const kinds = ['front', 'selfie'];
-
-    for (const kind of kinds) {
-      const input = document.getElementById('identity_' + kind);
-      if (input && input.files && input.files.length) continue;
-
+    if (!selfieInput?.files?.length) {
       event.preventDefault();
-      setIdentityStatus(`Please provide your ${formatKind(kind)} photo before submitting.`, 'warning');
+      setIdentityStatus('Capture or upload your selfie before submitting.', 'warning');
       const isManual = document.querySelector('input[name=capture_mode]:checked')?.value === 'manual';
-      const targetFocus = document.querySelector(`#identitySlot_${kind} ${isManual ? 'input[type=file]' : '.identity-camera-button'}`);
+      const targetFocus = document.querySelector(`#identitySlot_selfie ${isManual ? 'input[type=file]' : '.identity-camera-button'}`);
       if (targetFocus) targetFocus.focus();
-      break;
     }
   });
 }
@@ -636,6 +813,13 @@ function getCurrentRegName() {
 }
 
 function onRegistrationNameInput() {
+  if (frontCheckLocked()) {
+    const firstName = document.getElementById('first_name');
+    const lastName = document.getElementById('last_name');
+    if (firstName) firstName.value = precheckState.front.firstName;
+    if (lastName) lastName.value = precheckState.front.lastName;
+    return;
+  }
   const currentName = getCurrentRegName();
   if (precheckState.front.checkedName && currentName !== precheckState.front.checkedName) {
     if (precheckState.front.canSubmit) {

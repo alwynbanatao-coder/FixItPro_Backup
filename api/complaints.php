@@ -397,57 +397,7 @@ $notifStmt->execute([
     'A dispute report (' . ucfirst($complaintType) . ') has been submitted for administrator review. Filing the report does not decide its outcome or change the booking status.'
 ]);
 
-$adminIds = $pdo->query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
-if ($adminIds) {
-    $adminTitle = 'New Dispute Filed · Complaint #' . $complaintId;
-    $adminLink = BASE_URL . '/admin/complaints.php?tab=complaints&edit=' . $complaintId;
-    $adminBody = 'A ' . str_replace('_', ' ', $complaintType) . ' complaint was filed for Booking #' . $bookingId . '. Review at ' . $adminLink;
-    foreach ($adminIds as $adminId) {
-        try {
-            $pdo->prepare(
-                'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
-                 VALUES (?, "complaint", ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE id = id'
-            )->execute([
-                (int)$adminId,
-                $adminTitle,
-                $adminBody,
-                "complaint:{$complaintId}:filed:admin:" . (int)$adminId,
-            ]);
-        } catch (Throwable $notifErr) {
-            try {
-                $pdo->prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, "complaint", ?, ?)')
-                    ->execute([(int)$adminId, $adminTitle, $adminBody]);
-            } catch (Throwable $ignored) {}
-        }
-    }
-}
-
-$adminIds = $pdo->query("SELECT id FROM users WHERE role = 'admin' AND is_active = 1")->fetchAll(PDO::FETCH_COLUMN);
-if ($adminIds) {
-    $adminTitle = 'New Dispute Filed · Complaint #' . $complaintId;
-    $adminLink = BASE_URL . '/admin/complaints.php?tab=complaints&edit=' . $complaintId;
-    $adminBody = 'A ' . str_replace('_', ' ', $complaintType) . ' complaint was filed for Booking #' . $bookingId . '. Review at ' . $adminLink;
-    foreach ($adminIds as $adminId) {
-        try {
-            $pdo->prepare(
-                'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
-                 VALUES (?, "complaint", ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE id = id'
-            )->execute([
-                (int)$adminId,
-                $adminTitle,
-                $adminBody,
-                "complaint:{$complaintId}:filed:admin:" . (int)$adminId,
-            ]);
-        } catch (Throwable $notifErr) {
-            try {
-                $pdo->prepare('INSERT INTO notifications (user_id, type, title, message) VALUES (?, "complaint", ?, ?)')
-                    ->execute([(int)$adminId, $adminTitle, $adminBody]);
-            } catch (Throwable $ignored) {}
-        }
-    }
-}
+notifyComplaintAdmins($pdo, $complaintId, $bookingId, $complaintType);
 $pdo->commit();
 } catch (Throwable $exception) {
 if ($pdo->inTransaction()) {
@@ -471,6 +421,24 @@ echo json_encode([
     'complaint_id' => $complaintId,
     'message'      => 'Your dispute report has been filed. An administrator will examine the case and evidence.'
 ]);
+
+function notifyComplaintAdmins(PDO $pdo, int $complaintId, int $bookingId, string $complaintType): void {
+    $adminIds = $pdo->query("SELECT id FROM users WHERE role='admin' AND is_active=1")->fetchAll(PDO::FETCH_COLUMN);
+    if (!$adminIds) return;
+
+    $title = 'New Dispute Filed · Complaint #' . $complaintId;
+    $link = BASE_URL . '/admin/complaints.php?tab=complaints&edit=' . $complaintId;
+    $message = 'A ' . str_replace('_', ' ', $complaintType) . ' complaint was filed for Booking #' . $bookingId . '. Review at ' . $link;
+    $insert = $pdo->prepare(
+        'INSERT INTO notifications (user_id, type, title, message, dedupe_key)
+         VALUES (?, "complaint", ?, ?, ?)
+         ON DUPLICATE KEY UPDATE id = id'
+    );
+    foreach ($adminIds as $adminId) {
+        $id = (int)$adminId;
+        $insert->execute([$id, $title, $message, "complaint:{$complaintId}:filed:admin:{$id}"]);
+    }
+}
 
 function haversineDistance(float $lat1, float $lon1, float $lat2, float $lon2): float {
     $earthRadiusKm = 6371.0;

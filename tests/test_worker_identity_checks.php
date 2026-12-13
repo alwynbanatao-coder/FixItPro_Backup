@@ -2,6 +2,7 @@
 // Phase 3 advisory checks. --verify reads only the named synthetic test database.
 if (PHP_SAPI !== 'cli' || !in_array($argv[1] ?? '', ['--pure','--seed','--verify'],true)) exit(2);
 require_once __DIR__.'/../includes/worker_identity_checks.php';
+require_once __DIR__.'/../includes/profile_uploads.php';
 function phase3Check(bool $ok,string $label): void {
     if (!$ok) throw new RuntimeException('FAIL: '.$label);
     echo 'PASS: '.$label."\n";
@@ -16,15 +17,27 @@ if ($argv[1]==='--pure') {
     phase3Check(workerIdentityCompareName('John Smith',$ocr('NAME: J0HN SMITH'))['status']==='possible_match','OCR uncertainty');
     phase3Check(workerIdentityCompareName('John A Smith',$ocr('NAME: JOHN B SMITH'))['status']==='possible_match','middle-name variation');
     phase3Check(workerIdentityCompareName('Juan Santos Cruz',$ocr("SURNAME: CRUZ\nGIVEN NAMES: JUAN"))['status']==='possible_match','missing OCR middle field cannot establish full-name match');
-    phase3Check(workerIdentityPrecheckAttemptEligible('ok','readable','inconclusive','inconclusive',true),'genuine inconclusive document consumes one attempt');
+    phase3Check(workerIdentityPrecheckAttemptEligible('ok',true),'passing-quality inconclusive document consumes one attempt');
+    phase3Check(!workerIdentityPrecheckAttemptEligible('ok',false),'inconclusive photo quality never consumes an attempt');
+    phase3Check(!workerIdentityPrecheckAttemptEligible('unreadable',false),'failed photo quality never consumes an attempt');
     foreach (['timeout','engine_error','engine_unavailable','file_unavailable','output_too_large','unsupported_image'] as $technicalStatus) {
-        phase3Check(!workerIdentityPrecheckAttemptEligible($technicalStatus,'readable','inconclusive','inconclusive',true),$technicalStatus.' cannot consume an inconclusive attempt');
+        phase3Check(!workerIdentityPrecheckAttemptEligible($technicalStatus,true),$technicalStatus.' cannot consume an inconclusive attempt');
     }
-    phase3Check(!workerIdentityPrecheckAttemptEligible('unreadable','retake_required','inconclusive','inconclusive',true),'confirmed severe quality failure cannot consume an inconclusive attempt');
-    $attemptKey=workerIdentityPrecheckAttemptKey(7,'Juan Cruz','Philippine National ID','front');
-    phase3Check($attemptKey!==workerIdentityPrecheckAttemptKey(8,'Juan Cruz','Philippine National ID','front'),'another worker cannot inherit manual-review attempts');
-    phase3Check($attemptKey!==workerIdentityPrecheckAttemptKey(7,'Juan Ramos','Philippine National ID','front'),'changed registered name resets manual-review attempts');
-    phase3Check($attemptKey!==workerIdentityPrecheckAttemptKey(7,'Juan Cruz',"Driver's License",'front'),'changed document type resets manual-review attempts');
+    $attemptKey=workerIdentityPrecheckAttemptKey(7,'front');
+    phase3Check($attemptKey!==workerIdentityPrecheckAttemptKey(8,'front'),'another worker cannot inherit manual-review attempts');
+    phase3Check($attemptKey===workerIdentityPrecheckAttemptKey(7,'front'),'changing name or ID type cannot reset attempts within the verification session');
+    phase3Check(workerIdentityPrecheckSubmissionAllowed([
+        'status'=>'passed','can_submit'=>true,'attempt_count'=>1,
+        'attempt_logs'=>[['attempt_count'=>1]]
+    ]),'a passed precheck permits submission with its counted history');
+    phase3Check(workerIdentityPrecheckSubmissionAllowed([
+        'status'=>'escalated','can_submit'=>true,'manual_review_available'=>true,'attempt_count'=>3,
+        'attempt_logs'=>[['attempt_count'=>1],['attempt_count'=>2],['attempt_count'=>3]]
+    ]),'only a complete three-attempt escalation permits manual review submission');
+    phase3Check(!workerIdentityPrecheckSubmissionAllowed([
+        'status'=>'escalated','can_submit'=>true,'manual_review_available'=>true,'attempt_count'=>2,
+        'attempt_logs'=>[['attempt_count'=>1],['attempt_count'=>2]]
+    ]),'escalation cannot submit before all three attempts');
     phase3Check(workerIdentityCompareName('Juan Santos Cruz Ramos',$ocr("SURNAME: RAMOS\nGIVEN NAMES: JUAN S"))['status']==='possible_match','missing second middle component cannot establish full-name match');
     phase3Check(workerIdentityCompareName('Pedro Santos Cruz',$ocr("SURNAME: CRUZ\nGIVEN NAMES: JUAN"))['status']==='mismatch','different first name remains blocked');
     phase3Check(workerIdentityCompareName('Jane Doe',$ocr('NAME: ANNA REYES'))['status']==='mismatch','labeled name conflict is advisory');

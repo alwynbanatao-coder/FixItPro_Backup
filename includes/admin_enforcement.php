@@ -131,7 +131,7 @@ function adminSuspendOrRestoreAccount(
 }
 
 /**
- * Manually restrict a customer's booking privileges for 7, 14, or 30 days.
+ * Manually restrict a customer's booking privileges for 3, 7, 14, or 30 days.
  */
 function adminRestrictCustomerBooking(
     PDO $pdo,
@@ -141,10 +141,39 @@ function adminRestrictCustomerBooking(
     string $reason,
     ?int $complaintId = null
 ): array {
-    $reason = trim($reason);
-    if (!in_array($days, [7, 14, 30], true)) {
-        throw new InvalidArgumentException('Choose a valid restriction duration (7, 14, or 30 days).');
+    if (!in_array($days, [3, 7, 14, 30], true)) {
+        throw new InvalidArgumentException('Choose a valid restriction duration (3, 7, 14, or 30 days).');
     }
+    return adminApplyCustomerBookingRestriction($pdo, $adminId, $targetUserId, $days, null, $reason, $complaintId);
+}
+
+/**
+ * Apply a customer booking restriction until a specific future local datetime.
+ */
+function adminRestrictCustomerBookingUntil(
+    PDO $pdo,
+    int $adminId,
+    int $targetUserId,
+    DateTimeImmutable $until,
+    string $reason,
+    ?int $complaintId = null
+): array {
+    if ($until <= new DateTimeImmutable('now', $until->getTimezone())) {
+        throw new InvalidArgumentException('Choose a restriction expiry in the future.');
+    }
+    return adminApplyCustomerBookingRestriction($pdo, $adminId, $targetUserId, null, $until, $reason, $complaintId);
+}
+
+function adminApplyCustomerBookingRestriction(
+    PDO $pdo,
+    int $adminId,
+    int $targetUserId,
+    ?int $days,
+    ?DateTimeImmutable $untilDate,
+    string $reason,
+    ?int $complaintId
+): array {
+    $reason = trim($reason);
     if (strlen($reason) < 5) {
         throw new InvalidArgumentException('Please provide a clear rationale (at least 5 characters) for the booking restriction.');
     }
@@ -159,14 +188,25 @@ function adminRestrictCustomerBooking(
             throw new DomainException('Booking privilege restrictions apply to customer accounts only.');
         }
 
-        $pdo->prepare('UPDATE users SET booking_restricted_until = DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id = ? AND role = "customer"')
-            ->execute([$days, $targetUserId]);
+        if ($days !== null) {
+            $pdo->prepare('UPDATE users SET booking_restricted_until=DATE_ADD(NOW(), INTERVAL ? DAY) WHERE id=? AND role="customer"')
+                ->execute([$days, $targetUserId]);
+        } else {
+            if ($untilDate === null) {
+                throw new LogicException('A restriction expiry is required.');
+            }
+            $pdo->prepare('UPDATE users SET booking_restricted_until=? WHERE id=? AND role="customer"')
+                ->execute([$untilDate->format('Y-m-d H:i:s'), $targetUserId]);
+        }
 
-        $untilStmt = $pdo->prepare('SELECT booking_restricted_until FROM users WHERE id = ?');
+        $untilStmt = $pdo->prepare('SELECT booking_restricted_until FROM users WHERE id=?');
         $untilStmt->execute([$targetUserId]);
         $until = (string)$untilStmt->fetchColumn();
-
         $auditReason = $complaintId ? "[Complaint #{$complaintId}] {$reason}" : $reason;
+        $afterState = ['booking_restricted_until' => $until, 'complaint_id' => $complaintId];
+        if ($days !== null) {
+            $afterState['days'] = $days;
+        }
         recordAdminAudit(
             $pdo,
             $adminId,
@@ -175,15 +215,16 @@ function adminRestrictCustomerBooking(
             $targetUserId,
             $auditReason,
             ['booking_restricted_until' => $target['booking_restricted_until']],
-            ['booking_restricted_until' => $until, 'days' => $days, 'complaint_id' => $complaintId]
+            $afterState
         );
 
-        $untilLabel = $until !== '' ? date('M d, Y, g:i A', strtotime($until)) : "{$days} days";
+        $untilLabel = $until !== '' ? date('M d, Y, g:i A', strtotime($until)) : 'the selected expiry';
+        $durationLabel = $days !== null ? " for {$days} days" : '';
         adminEnforcementNotify(
             $pdo,
             $targetUserId,
             'Booking privileges temporarily restricted',
-            "An administrator has restricted new bookings on your account for {$days} days (until {$untilLabel}). Reason: {$reason}",
+            "An administrator has restricted new bookings on your account{$durationLabel} (until {$untilLabel}). Reason: {$reason}",
             'complaint',
             null
         );
@@ -191,12 +232,11 @@ function adminRestrictCustomerBooking(
         if ($ownTx) {
             $pdo->commit();
         }
-        return [
-            'user_id' => $targetUserId,
-            'name' => $target['name'],
-            'days' => $days,
-            'booking_restricted_until' => $until,
-        ];
+        $result = ['user_id' => $targetUserId, 'name' => $target['name'], 'booking_restricted_until' => $until];
+        if ($days !== null) {
+            $result['days'] = $days;
+        }
+        return $result;
     } catch (Throwable $e) {
         if ($ownTx && $pdo->inTransaction()) {
             $pdo->rollBack();

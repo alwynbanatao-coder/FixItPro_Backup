@@ -56,6 +56,50 @@ final class ProfileUploadRecovery {
             $this->preparedPaths[]=$path;
         });
     }
+    public function saveIdentityAttempt(string $stagedPath, string $expectedHash): string {
+        if (!preg_match('/^[a-f0-9]{64}$/D', $expectedHash)) {
+            throw new DomainException('An ID screening photo could not be retained securely.');
+        }
+        $stagingRoot = realpath(__DIR__ . '/../storage/private/identity_prechecks');
+        $source = realpath($stagedPath);
+        if (!$stagingRoot || !$source || is_link($stagedPath)
+            || !str_starts_with($source, $stagingRoot . DIRECTORY_SEPARATOR)
+            || !is_file($source) || !is_readable($source)
+            || !hash_equals($expectedHash, (string)hash_file('sha256', $source))) {
+            throw new DomainException('An ID screening photo expired. Please repeat the ID check before submitting.');
+        }
+        $size = filesize($source);
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $mime = $finfo->file($source);
+        $extension = ['image/jpeg'=>'jpg', 'image/png'=>'png'][$mime] ?? null;
+        if ($size === false || $size < 1 || $size > MAX_UPLOAD_BYTES || $extension === null) {
+            throw new DomainException('An ID screening photo is unavailable. Please repeat the ID check before submitting.');
+        }
+
+        $baseUploadDir = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'uploads';
+        $storePrivately = defined('PRIVATE_STORAGE_PATH') && is_string(PRIVATE_STORAGE_PATH)
+            && PRIVATE_STORAGE_PATH !== '';
+        $targetDir = $storePrivately
+            ? PRIVATE_STORAGE_PATH . DIRECTORY_SEPARATOR . 'verifications'
+            : $baseUploadDir . DIRECTORY_SEPARATOR . 'verifications';
+        if (!is_dir($targetDir) && !@mkdir($targetDir, $storePrivately ? 0700 : 0755, true) && !is_dir($targetDir)) {
+            throw new RuntimeException('Identity attempt storage is unavailable.');
+        }
+        $filename = bin2hex(random_bytes(16)) . '.' . $extension;
+        $relativePath = 'assets/uploads/verifications/' . $filename;
+        $destination = $targetDir . DIRECTORY_SEPARATOR . $filename;
+        $this->append(['event'=>'prepared', 'file_path'=>$relativePath]);
+        $this->preparedPaths[] = $relativePath;
+        if (!@copy($source, $destination)
+            || !is_file($destination)
+            || filesize($destination) !== $size
+            || !hash_equals($expectedHash, (string)hash_file('sha256', $destination))) {
+            @unlink($destination);
+            throw new RuntimeException('An ID screening photo could not be retained for review.');
+        }
+        @chmod($destination, $storePrivately ? 0600 : 0644);
+        return $relativePath;
+    }
     /** After SQL rollback, remove only this request's unlinked new identity files. */
     public function cleanupRolledBackIdentityFiles(PDO $pdo): void {
         $linked=$pdo->prepare('SELECT 1 FROM worker_verifications WHERE file_path=? LIMIT 1');
@@ -70,8 +114,10 @@ final class ProfileUploadRecovery {
             } catch (Throwable $error) {
                 error_log('Identity upload recovery requires reconciliation: '.$this->id);
             }
+
         }
     }
+
     public function finish(string $state): void {
         try {$this->append(['event'=>$state]);}
         catch (Throwable $e) {error_log('Upload recovery inventory requires reconciliation: ' . $this->id);}
@@ -109,6 +155,14 @@ final class ProfileUploadRecovery {
             return ['status'=>'unavailable','cleaned'=>0];
         $referenced = $pdo->prepare('SELECT 1 FROM worker_verifications WHERE file_path=? LIMIT 1');
         $profileReference = $pdo->prepare('SELECT 1 FROM worker_profiles WHERE id_document=? LIMIT 1');
+        $attemptReference = null;
+        $hasAttemptLogs = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'
+              AND COLUMN_NAME='attempt_logs_json'")->fetchColumn() === 1;
+        if ($hasAttemptLogs) {
+            $attemptReference = $pdo->prepare("SELECT 1 FROM worker_identity_prechecks
+                WHERE JSON_SEARCH(attempt_logs_json, 'one', ?) IS NOT NULL LIMIT 1");
+        }
         $cleaned = 0;
         $checked = 0;
         foreach (new DirectoryIterator($directory) as $entry) {
@@ -135,6 +189,10 @@ final class ProfileUploadRecovery {
                     if (!is_string($path) || !preg_match('~^assets/uploads/verifications/[a-f0-9]{32}\.(jpg|png)$~D', $path)) { $safe = false; break; }
                     $referenced->execute([$path]);$profileReference->execute([$path]);
                     if ($referenced->fetchColumn() || $profileReference->fetchColumn()) { $safe = false; break; }
+                    if ($attemptReference) {
+                        $attemptReference->execute([$path]);
+                        if ($attemptReference->fetchColumn()) { $safe = false; break; }
+                    }
                     try { $actual = profileUploadFile($path, 'verifications'); }
                     catch (DomainException $exception) { continue; } // A missing file is already reconciled.
                     $deletable[] = $actual;
@@ -149,4 +207,43 @@ final class ProfileUploadRecovery {
         }
         return ['status'=>'ok','cleaned'=>$cleaned];
     }
+}
+
+function workerIdentityPrecheckSubmissionAllowed(array $precheck): bool {
+    $status = $precheck['status'] ?? '';
+    $attemptCount = filter_var($precheck['attempt_count'] ?? null, FILTER_VALIDATE_INT);
+    if (!in_array($status, ['passed', 'escalated'], true)
+        || ($precheck['can_submit'] ?? null) !== true
+        || $attemptCount === false || $attemptCount < 1 || $attemptCount > 3
+        || !is_array($precheck['attempt_logs'] ?? null)
+        || count($precheck['attempt_logs']) !== $attemptCount) {
+        return false;
+    }
+    return $status !== 'escalated'
+        || ($attemptCount === 3 && ($precheck['manual_review_available'] ?? null) === true);
+}
+
+function persistWorkerIdentityAttemptLogs(ProfileUploadRecovery $recovery, array $attemptLogs): array {
+    if (count($attemptLogs) < 1 || count($attemptLogs) > 3) {
+        throw new DomainException('The ID screening attempt history is incomplete. Please repeat the ID check.');
+    }
+    $persisted = [];
+    foreach (array_values($attemptLogs) as $index => $log) {
+        if (!is_array($log)
+            || (int)($log['attempt_count'] ?? 0) !== $index + 1
+            || !is_string($log['staged_path'] ?? null)
+            || !is_string($log['sha256'] ?? null)
+            || !is_string($log['timestamp'] ?? null)
+            || !is_array($log['failed_checks'] ?? null)
+            || !is_array($log['quality'] ?? null)
+            || !is_array($log['document_type'] ?? null)
+            || !is_array($log['name'] ?? null)
+            || !is_string($log['ocr_text'] ?? null)) {
+            throw new DomainException('The ID screening attempt history is invalid. Please repeat the ID check.');
+        }
+        $log['image_path'] = $recovery->saveIdentityAttempt($log['staged_path'], $log['sha256']);
+        unset($log['staged_path']);
+        $persisted[] = $log;
+    }
+    return $persisted;
 }

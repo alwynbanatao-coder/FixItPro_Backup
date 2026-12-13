@@ -19,6 +19,12 @@ function workerIdentitySchemaReady(PDO $pdo): bool {
     $q = $pdo->query("SELECT GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_verifications' AND INDEX_NAME='uq_worker_identity_group_kind' AND NON_UNIQUE=0");
     return $q->fetchColumn() === 'worker_id,submission_group,evidence_kind';
 }
+function workerIdentityAttemptsSchemaReady(PDO $pdo): bool {
+    $q = $pdo->query("SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'
+          AND COLUMN_NAME IN ('attempt_count','escalated_at','escalation_reason','attempt_logs_json')");
+    return (int)$q->fetchColumn() === 4;
+}
 // Shared authentication workflow policies; no schema changes or implicit writes.
 function clearAuthChallenge(): void {
     foreach (['pending_user','pending_register','otp_mode','login_otp','otp_time','otp_attempts','otp_resend_count'] as $key) unset($_SESSION[$key]);
@@ -197,18 +203,30 @@ function registerVerifiedAccount(PDO $pdo,array $data): array {
         }
     }
     $evidence = [];
+    $frontPrecheck = null;
     if ($data['role']==='worker') {
         if (!workerIdentitySchemaReady($pdo)) throw new DomainException('Worker identity registration is being updated. Please try again later.');
+        if (!workerIdentityAttemptsSchemaReady($pdo)) throw new DomainException('Worker identity attempt history is being updated. Please try again later.');
         $type = (string)($data['identity_type']??'');
         $required = workerIdentityKinds($type);
         $evidence = $data['identity_evidence']??null;
         if (!is_array($evidence) || array_keys($evidence)!==$required || !in_array($data['capture_method']??null,['camera_claimed','manual_upload'],true))
             throw new DomainException('Complete your ID evidence and selfie before verifying your account.');
+        $frontPrecheck = $data['identity_precheck'] ?? null;
+        if (!is_array($frontPrecheck) || !workerIdentityPrecheckSubmissionAllowed($frontPrecheck)
+            || ($frontPrecheck['document_type'] ?? '') !== $type
+            || ($frontPrecheck['registered_name'] ?? '') !== ($data['name'] ?? '')) {
+            throw new DomainException('Complete the ID checks or finish the three-attempt manual-review path before submitting.');
+        }
         foreach ($evidence as $path) {
             if (!is_string($path)) throw new DomainException('Identity evidence is unavailable. Please restart registration.');
             profileUploadFile($path,'verifications');
         }
+        if (!hash_equals((string)($frontPrecheck['sha256'] ?? ''), hash_file('sha256', profileUploadFile($evidence['front'], 'verifications')))) {
+            throw new DomainException('The submitted ID photo does not match the photo that was checked.');
+        }
     }
+    $attemptRecovery = null;
     $pdo->beginTransaction();
     try {
         $q=$pdo->prepare('SELECT id FROM users WHERE email=?');$q->execute([$data['email']]);
@@ -223,46 +241,80 @@ function registerVerifiedAccount(PDO $pdo,array $data): array {
             $group=bin2hex(random_bytes(16));
             $insert=$pdo->prepare("INSERT INTO worker_verifications(worker_id,document_type,file_path,submission_group,evidence_kind,capture_method,status) VALUES (?,?,?,?,?,?,'pending')");
             foreach ($evidence as $kind=>$path) $insert->execute([$profile,$type,$path,$group,$kind,$data['capture_method']]);
-            if (!empty($data['identity_precheck']) && (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'")->fetchColumn() === 1) {
-                $pre = $data['identity_precheck'];
-                $qualityResults = ['front' => ['status' => ($pre['quality_status'] === 'readable' ? 'pass' : ($pre['quality_status'] === 'retake_required' ? 'invalid' : 'warning')), 'reasons' => $pre['quality_reasons'] ?? []]];
-                $ocrPayload = [
-                    'engine' => 'tesseract',
-                    'language' => 'eng',
-                    'images' => [
-                        'front' => [
-                            'status' => 'ok',
-                            'text' => $pre['ocr_text'] ?? ''
-                        ]
-                    ],
-                    'automated_checks' => [
-                        'recommendation' => !empty($pre['manual_review_available']) ? 'needs_manual_review' : 'prechecks_passed',
-                        'name' => [
-                            'status' => $pre['name_status'] ?? 'match',
-                            'candidate' => $pre['extracted_candidate'] ?? null,
-                            'reason' => ($pre['name_status'] ?? '') === 'match' ? 'name_components_agree' : 'name_variation_or_ocr_uncertainty'
-                        ],
-                        'document_type' => [
-                            'status' => $pre['doc_type_status'] ?? 'match',
-                            'detected' => $pre['document_type'] ?? $type,
-                            'reason' => 'document_type_verified'
-                        ],
-                        'duplicate' => ['possible_duplicate' => false, 'signals' => [], 'scan_complete' => true],
-                        'image_quality' => $qualityResults
+            $attemptRecovery = new ProfileUploadRecovery('worker_identity_attempt_history', $id);
+            $attemptLogs = persistWorkerIdentityAttemptLogs($attemptRecovery, $frontPrecheck['attempt_logs']);
+            $qualityResults = ['front' => ['status' => 'pass', 'reasons' => $frontPrecheck['quality_reasons'] ?? []]];
+            $isEscalated = ($frontPrecheck['status'] ?? '') === 'escalated';
+            $failedCheckKeys = array_keys($frontPrecheck['failed_checks'] ?? []);
+            $failedLabels = [];
+            if (in_array('government_id_type', $failedCheckKeys, true)) $failedLabels[] = 'Government ID Type';
+            if (in_array('registered_name', $failedCheckKeys, true)) $failedLabels[] = 'Registered Name';
+            $escalationReason = $isEscalated
+                ? (implode(' and ', $failedLabels) . ' did not match after three passing-quality attempts.')
+                : null;
+            $ocrPayload = [
+                'engine' => 'tesseract',
+                'language' => 'eng',
+                'images' => [
+                    'front' => [
+                        'status' => $frontPrecheck['diagnostics']['ocr_status'] ?? 'ok',
+                        'text' => $frontPrecheck['ocr_text'] ?? ''
                     ]
-                ];
-                $nameComp = match($pre['name_status'] ?? '') { 'match' => 'match', 'mismatch' => 'mismatch', default => 'inconclusive' };
-                $insPre = $pdo->prepare("INSERT INTO worker_identity_prechecks (worker_id, submission_group, status, image_quality_results, ocr_results, name_comparison, possible_duplicate, authenticity_status, recommendation, created_at, updated_at) VALUES (?, ?, 'ready_for_review', ?, ?, ?, 0, 'not_checked', 'review', NOW(), NOW())");
-                $insPre->execute([$profile, $group, json_encode($qualityResults, JSON_THROW_ON_ERROR), json_encode($ocrPayload, JSON_THROW_ON_ERROR), $nameComp]);
-            }
+                ],
+                'automated_checks' => [
+                    'status' => strtoupper((string)$frontPrecheck['status']),
+                    'attempt_count' => (int)$frontPrecheck['attempt_count'],
+                    'max_attempts' => 3,
+                    'escalated_to_admin' => $isEscalated,
+                    'recommendation' => $isEscalated ? 'needs_manual_review' : 'prechecks_passed',
+                    'escalation_reason' => $escalationReason,
+                    'failed_checks' => $failedCheckKeys,
+                    'attempt_logs' => $attemptLogs,
+                    'name' => [
+                        'status' => $frontPrecheck['name_status'] ?? 'match',
+                        'candidate' => $frontPrecheck['extracted_candidate'] ?? null,
+                        'reason' => ($frontPrecheck['name_status'] ?? '') === 'match' ? 'name_components_agree' : 'name_failed_automated_check'
+                    ],
+                    'document_type' => [
+                        'status' => $frontPrecheck['doc_type_status'] ?? 'match',
+                        'detected' => $frontPrecheck['document_type'] ?? $type,
+                        'reason' => 'document_type_check_completed'
+                    ],
+                    'duplicate' => ['possible_duplicate' => false, 'signals' => [], 'scan_complete' => true],
+                    'image_quality' => $qualityResults
+                ]
+            ];
+            $nameComp = match($frontPrecheck['name_status'] ?? '') { 'match' => 'match', 'mismatch' => 'mismatch', default => 'inconclusive' };
+            $attemptLogsJson = json_encode($attemptLogs, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if (strlen($attemptLogsJson) > 65535) throw new DomainException('ID screening history is too large to submit. Please repeat the ID check.');
+            $insPre = $pdo->prepare("INSERT INTO worker_identity_prechecks
+                (worker_id,submission_group,status,image_quality_results,ocr_results,name_comparison,possible_duplicate,
+                 authenticity_status,recommendation,attempt_count,escalated_at,escalation_reason,attempt_logs_json,created_at,updated_at)
+                VALUES (?,?,'ready_for_review',?,?,?,0,'not_checked','review',?,CASE WHEN ?=1 THEN NOW() ELSE NULL END,?,?,NOW(),NOW())");
+            $insPre->execute([
+                $profile,
+                $group,
+                json_encode($qualityResults, JSON_THROW_ON_ERROR),
+                json_encode($ocrPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                $nameComp,
+                (int)$frontPrecheck['attempt_count'],
+                $isEscalated ? 1 : 0,
+                $escalationReason,
+                $attemptLogsJson
+            ]);
         }
         $q=$pdo->prepare('SELECT * FROM users WHERE id=?');$q->execute([$id]);$user=$q->fetch();
         if(!$user)throw new RuntimeException('Registration did not return an account.');
         $pdo->commit();
+        if ($attemptRecovery) $attemptRecovery->finish('committed');
         unset($_SESSION['identity_precheck_results']);
         ProfileUploadRecovery::finishRegistration($data['upload_recovery']??null,'committed');return $user;
     } catch(Throwable $e) {
         if($pdo->inTransaction())$pdo->rollBack();
+        if ($attemptRecovery) {
+            $attemptRecovery->cleanupRolledBackIdentityFiles($pdo);
+            $attemptRecovery->finish('rolled_back');
+        }
         ProfileUploadRecovery::finishRegistration($data['upload_recovery']??null,'rolled_back_retained');
         if($e instanceof PDOException && $e->getCode()==='23000')throw new DomainException($data['role']==='customer'
             ? 'Registration cannot be completed with these details. Please sign in or recover your account if you have one.'

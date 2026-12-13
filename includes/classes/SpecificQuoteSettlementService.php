@@ -647,15 +647,18 @@ final class SpecificQuoteSettlementService {
         });
     }
 
-    public function adminResolveSettlement(int $settlementId, mixed $rawApprovedAmount, string $adminNotes): array {
+    public function adminResolveSettlement(int $settlementId, mixed $rawApprovedAmount, string $adminNotes, string $decision = 'resolved'): array {
         $adminNotes = trim($adminNotes);
         if (mb_strlen($adminNotes) < 5 || mb_strlen($adminNotes) > 1000) {
             throw new InvalidArgumentException('Provide administrator settlement notes (5–1000 characters).');
         }
+        if (!in_array($decision, ['upheld', 'not_upheld', 'resolved', 'dismissed'], true)) {
+            throw new InvalidArgumentException('Choose a valid settlement outcome.');
+        }
         $approvedCents = self::parseCents($rawApprovedAmount, 'Approved settlement amount', 0, 9999999999);
         $approvedStr = self::formatCents($approvedCents);
 
-        return $this->atomic(function () use ($settlementId, $approvedStr, $adminNotes): array {
+        return $this->atomic(function () use ($settlementId, $approvedStr, $adminNotes, $decision): array {
             $admin = $this->actor(['admin']);
             $adminId = (int)$admin['id'];
             $q = $this->p->prepare('SELECT * FROM booking_settlements WHERE id=? FOR UPDATE');
@@ -670,7 +673,16 @@ final class SpecificQuoteSettlementService {
             $b = $this->lockBooking((int)$s['booking_id'], 'admin', $adminId);
             $this->p->prepare("UPDATE booking_settlements SET status='admin_resolved', approved_settlement_amount=?, admin_id=?, admin_notes=?, admin_resolved_at=NOW() WHERE id=?")
                 ->execute([$approvedStr, $adminId, $adminNotes, $settlementId]);
-            recordAdminAudit($this->p, $adminId, 'settlement.admin_resolved', 'booking_settlement', $settlementId, $adminNotes, ['status' => $s['status']], ['status' => 'admin_resolved', 'approved_settlement_amount' => $approvedStr]);
+            recordAdminAudit(
+                $this->p,
+                $adminId,
+                'settlement.admin_resolved',
+                'booking_settlement',
+                $settlementId,
+                $adminNotes,
+                ['status' => $s['status']],
+                ['status' => 'admin_resolved', 'resolution_outcome' => $decision, 'approved_settlement_amount' => $approvedStr]
+            );
             foreach ([(int)$b['customer_id'], (int)$b['worker_id']] as $recipient) {
                 $this->insertNotice($recipient, 'Settlement Resolved by Admin', "Booking #{$s['booking_id']}: Approved cash settlement set to PHP {$approvedStr}. Notes: {$adminNotes}", "5b-settle-adm:{$settlementId}:{$recipient}");
             }

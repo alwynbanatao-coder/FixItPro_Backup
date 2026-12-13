@@ -394,6 +394,7 @@ function submitWorkerDocument(PDO $pdo, int $userId, string $type, array $input,
 
 function submitWorkerIdentityEvidence(PDO $pdo, int $userId, array $input, array $files): int {
     if (!workerIdentitySchemaReady($pdo)) throw new DomainException('Identity evidence registration is unavailable until the database upgrade is installed.');
+    if (!workerIdentityAttemptsSchemaReady($pdo)) throw new DomainException('Identity attempt history is unavailable until the database upgrade is installed.');
     $type=profileText($input,'identity_type',50,true);$kinds=workerIdentityKinds($type);
     $mode=profileText($input,'capture_mode',20,true);
     if (!in_array($mode,['camera','manual'],true)) throw new DomainException('Choose camera capture or manual upload fallback.');
@@ -421,8 +422,8 @@ function submitWorkerIdentityEvidence(PDO $pdo, int $userId, array $input, array
     if (!empty($_SESSION['user_id']) && ($frontPrecheck['registered_name'] ?? '') !== (getCurrentUser()['name'] ?? '')) {
         throw new DomainException('Your registered name changed. Please re-check your ID photo.');
     }
-    if (empty($frontPrecheck['can_submit'])) {
-        throw new DomainException('Your ID photo did not pass pre-submission validation. Please review the errors or retake the photo.');
+    if (!workerIdentityPrecheckSubmissionAllowed($frontPrecheck)) {
+        throw new DomainException('Pass the ID checks or complete three failed checks to submit for administrator review.');
     }
 
     if (in_array('back', $kinds, true) || isset($checked['back'])) {
@@ -476,6 +477,7 @@ function submitWorkerIdentityEvidence(PDO $pdo, int $userId, array $input, array
             if ($same===count($kinds)) throw new DomainException('These are the same photos. Please retake your ID and selfie before resubmitting.');
         }
         $recovery=new ProfileUploadRecovery('worker_identity_resubmission',$userId);
+        $attemptLogs = persistWorkerIdentityAttemptLogs($recovery, $frontPrecheck['attempt_logs']);
         $group=bin2hex(random_bytes(16));$firstId=0;
         $insert=$pdo->prepare("INSERT INTO worker_verifications(worker_id,document_type,file_path,submission_group,evidence_kind,capture_method,status) VALUES (?,?,?,?,?,?,'pending')");
         foreach ($kinds as $kind) {
@@ -485,15 +487,28 @@ function submitWorkerIdentityEvidence(PDO $pdo, int $userId, array $input, array
             if (!$firstId) $firstId=(int)$pdo->lastInsertId();
         }
 
-        $precheckReady = (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'")->fetchColumn() === 1;
-        if ($precheckReady && $frontPrecheck !== null) {
+        if ($frontPrecheck !== null) {
             $qualityResults = ['front' => ['status' => $frontPrecheck['quality_status'] ?? 'pass', 'reasons' => $frontPrecheck['quality_reasons'] ?? []]];
             $ocrImages = ['front' => ['status' => 'ok', 'text' => $frontPrecheck['ocr_text'] ?? '']];
-            $isManualReview = !empty($frontPrecheck['manual_review_available']);
+            $isManualReview = ($frontPrecheck['status'] ?? '') === 'escalated';
+            $failedCheckKeys = array_keys($frontPrecheck['failed_checks'] ?? []);
+            $failedLabels = [];
+            if (in_array('government_id_type', $failedCheckKeys, true)) $failedLabels[] = 'Government ID Type';
+            if (in_array('registered_name', $failedCheckKeys, true)) $failedLabels[] = 'Registered Name';
+            $escalationReason = $isManualReview
+                ? (implode(' and ', $failedLabels) . ' did not match after three passing-quality attempts.')
+                : null;
             $assessment = [
                 'version' => 1,
                 'recommendation' => $isManualReview ? 'needs_manual_review' : 'prechecks_passed',
-                'reasons' => $isManualReview ? ['manual_review_inconclusive_allowed'] : ['preliminary_checks_clear'],
+                'status' => strtoupper((string)$frontPrecheck['status']),
+                'attempt_count' => (int)$frontPrecheck['attempt_count'],
+                'max_attempts' => 3,
+                'escalated_to_admin' => $isManualReview,
+                'escalation_reason' => $escalationReason,
+                'failed_checks' => $failedCheckKeys,
+                'attempt_logs' => $attemptLogs,
+                'reasons' => $isManualReview ? ['three_quality_passed_attempts_failed'] : ['preliminary_checks_clear'],
                 'name' => [
                     'status' => $frontPrecheck['name_status'] ?? 'match',
                     'candidate' => $frontPrecheck['extracted_candidate'] ?? null,
@@ -513,15 +528,26 @@ function submitWorkerIdentityEvidence(PDO $pdo, int $userId, array $input, array
                 'images' => $ocrImages,
                 'automated_checks' => $assessment
             ];
-            $pInsert = $pdo->prepare("INSERT INTO worker_identity_prechecks(worker_id,submission_group,status,image_quality_results,ocr_results,name_comparison,possible_duplicate,authenticity_status,recommendation,created_at,updated_at)
-                VALUES (?,?,'ready_for_review',?,?,?,0,'not_checked','review',NOW(),NOW())
-                ON DUPLICATE KEY UPDATE status='ready_for_review', image_quality_results=VALUES(image_quality_results), ocr_results=VALUES(ocr_results), name_comparison=VALUES(name_comparison), updated_at=NOW()");
+            $attemptLogsJson = json_encode($attemptLogs, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if (strlen($attemptLogsJson) > 65535) throw new DomainException('ID screening history is too large to submit. Please repeat the ID check.');
+            $pInsert = $pdo->prepare("INSERT INTO worker_identity_prechecks
+                (worker_id,submission_group,status,image_quality_results,ocr_results,name_comparison,possible_duplicate,
+                 authenticity_status,recommendation,attempt_count,escalated_at,escalation_reason,attempt_logs_json,created_at,updated_at)
+                VALUES (?,?,'ready_for_review',?,?,?,0,'not_checked','review',?,CASE WHEN ?=1 THEN NOW() ELSE NULL END,?,?,NOW(),NOW())
+                ON DUPLICATE KEY UPDATE status='ready_for_review', image_quality_results=VALUES(image_quality_results),
+                  ocr_results=VALUES(ocr_results), name_comparison=VALUES(name_comparison),
+                  attempt_count=VALUES(attempt_count), escalated_at=VALUES(escalated_at),
+                  escalation_reason=VALUES(escalation_reason), attempt_logs_json=VALUES(attempt_logs_json), updated_at=NOW()");
             $pInsert->execute([
                 $profile['id'],
                 $group,
                 json_encode($qualityResults, JSON_THROW_ON_ERROR),
-                json_encode($ocrPayload, JSON_THROW_ON_ERROR),
-                $frontPrecheck['name_status'] ?? 'match'
+                json_encode($ocrPayload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                $frontPrecheck['name_status'] ?? 'match',
+                (int)$frontPrecheck['attempt_count'],
+                $isManualReview ? 1 : 0,
+                $escalationReason,
+                $attemptLogsJson
             ]);
         }
         if ($oldGroup!==null) {

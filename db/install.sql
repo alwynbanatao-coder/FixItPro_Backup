@@ -256,13 +256,18 @@ CREATE TABLE IF NOT EXISTS `worker_identity_prechecks` (
   `possible_duplicate` tinyint(1) DEFAULT NULL,
   `authenticity_status` enum('not_checked','unverified','requires_manual_review') NOT NULL DEFAULT 'not_checked',
   `recommendation` enum('none','review','resubmit') NOT NULL DEFAULT 'none',
+  `attempt_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `escalated_at` datetime DEFAULT NULL,
+  `escalation_reason` varchar(1000) DEFAULT NULL,
+  `attempt_logs_json` longtext DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_worker_identity_precheck_group` (`worker_id`,`submission_group`),
   CONSTRAINT `fk_identity_precheck_worker` FOREIGN KEY (`worker_id`) REFERENCES `worker_profiles` (`id`) ON DELETE CASCADE,
   CONSTRAINT `chk_identity_quality_json` CHECK (`image_quality_results` IS NULL OR JSON_VALID(`image_quality_results`)),
-  CONSTRAINT `chk_identity_ocr_json` CHECK (`ocr_results` IS NULL OR JSON_VALID(`ocr_results`))
+  CONSTRAINT `chk_identity_ocr_json` CHECK (`ocr_results` IS NULL OR JSON_VALID(`ocr_results`)),
+  CONSTRAINT `chk_identity_attempt_logs_json` CHECK (`attempt_logs_json` IS NULL OR JSON_VALID(`attempt_logs_json`))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `worker_identity_precheck_events` (
@@ -384,13 +389,17 @@ CREATE TABLE IF NOT EXISTS `review_reports` (
   `review_id` int(11) NOT NULL,
   `reported_by` int(11) NOT NULL,
   `reason` varchar(255) NOT NULL,
-  `status` enum('pending','dismissed','removed') NOT NULL DEFAULT 'pending',
+  `status` enum('pending','upheld','not_upheld','resolved','dismissed','removed') NOT NULL DEFAULT 'pending',
+  `resolved_by` int(11) DEFAULT NULL,
+  `resolved_at` datetime DEFAULT NULL,
+  `resolution_notes` text DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   PRIMARY KEY (`id`),
   KEY `review_id` (`review_id`),
   KEY `reported_by` (`reported_by`),
   CONSTRAINT `review_reports_ibfk_1` FOREIGN KEY (`review_id`) REFERENCES `reviews` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `review_reports_ibfk_2` FOREIGN KEY (`reported_by`) REFERENCES `users` (`id`) ON DELETE CASCADE
+  CONSTRAINT `review_reports_ibfk_2` FOREIGN KEY (`reported_by`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `review_reports_ibfk_3` FOREIGN KEY (`resolved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `complaints` (
@@ -406,6 +415,9 @@ CREATE TABLE IF NOT EXISTS `complaints` (
   `evidence_file` varchar(255) DEFAULT NULL,
   `status` enum('open','under_review','upheld','not_upheld','resolved','dismissed') NOT NULL DEFAULT 'open',
   `admin_notes` text DEFAULT NULL,
+  `resolved_by` int(11) DEFAULT NULL,
+  `resolved_at` datetime DEFAULT NULL,
+  `resolution_notes` text DEFAULT NULL,
   `customer_reply` text DEFAULT NULL,
   `customer_replied_at` datetime DEFAULT NULL,
   `respondent_reply` text DEFAULT NULL,
@@ -421,7 +433,8 @@ CREATE TABLE IF NOT EXISTS `complaints` (
   KEY `idx_complaints_payment_ack` (`payment_acknowledgment_id`),
   CONSTRAINT `complaints_ibfk_1` FOREIGN KEY (`booking_id`) REFERENCES `bookings` (`id`),
   CONSTRAINT `complaints_ibfk_2` FOREIGN KEY (`complainant_id`) REFERENCES `users` (`id`),
-  CONSTRAINT `complaints_ibfk_3` FOREIGN KEY (`against_id`) REFERENCES `users` (`id`)
+  CONSTRAINT `complaints_ibfk_3` FOREIGN KEY (`against_id`) REFERENCES `users` (`id`),
+  CONSTRAINT `complaints_ibfk_4` FOREIGN KEY (`resolved_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `notifications` (

@@ -48,6 +48,41 @@ if ($type === 'verification' && $id > 0) {
     $filePath = $doc['file_path'];
     $evidenceSuffix = !empty($doc['evidence_kind']) ? '_' . preg_replace('/[^a-zA-Z0-9_\-]/', '_', (string)$doc['evidence_kind']) : '';
     $downloadName = preg_replace('/[^a-zA-Z0-9_\-]/', '_', $doc['document_type']) . $evidenceSuffix;
+} elseif ($type === 'identity_attempt' && $id > 0) {
+    if ($userRole !== ROLE_ADMIN) {
+        http_response_code(403);
+        die('Access denied.');
+    }
+    $attemptNumber = filter_var($_GET['attempt'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>3]]);
+    if ($attemptNumber === false) {
+        http_response_code(400);
+        die('Invalid identity attempt request.');
+    }
+    $stmt = $pdo->prepare('
+        SELECT p.attempt_logs_json
+        FROM worker_verifications parent
+        JOIN worker_identity_prechecks p
+          ON p.worker_id = parent.worker_id AND p.submission_group = parent.submission_group
+        WHERE parent.id = ?
+        LIMIT 1
+    ');
+    $stmt->execute([$id]);
+    $logs = json_decode((string)$stmt->fetchColumn(), true);
+    $attempt = null;
+    if (is_array($logs)) {
+        foreach ($logs as $log) {
+            if (is_array($log) && (int)($log['attempt_count'] ?? 0) === $attemptNumber) {
+                $attempt = $log;
+                break;
+            }
+        }
+    }
+    $filePath = is_array($attempt) ? ($attempt['image_path'] ?? null) : null;
+    if (!is_string($filePath) || !preg_match('~^assets/uploads/verifications/[a-f0-9]{32}\.(jpg|png)$~D', $filePath)) {
+        http_response_code(404);
+        die('Identity attempt photo not found.');
+    }
+    $downloadName = 'identity_attempt_' . $id . '_' . $attemptNumber;
 } elseif ($type === 'certification' && $id > 0) {
     $stmt = $pdo->prepare('
         SELECT c.file_path, c.cert_name, wp.user_id AS worker_user_id
@@ -218,6 +253,7 @@ if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_.-]*\.[A-Za-z0-9]+$/D', $basename)) {
 
 $typeDirectoryMap = [
     'verification' => 'verifications',
+    'identity_attempt' => 'verifications',
     'worker_id_doc' => 'verifications',
     'certification' => 'certifications',
     'proof' => 'proofs',

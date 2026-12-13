@@ -1,6 +1,6 @@
 <?php
 // FixItPro — Worker Identity Precheck & Binding Unit Tests
-// Tests session tracking, 3-inconclusive attempt threshold, and precheck binding logic.
+// Tests quality gating, new-photo attempt counting, escalation, and precheck binding.
 if (PHP_SAPI !== 'cli') exit(2);
 
 function testAssert(bool $ok, string $label): void {
@@ -10,95 +10,76 @@ function testAssert(bool $ok, string $label): void {
 
 echo "=== Starting Worker Identity Precheck Tests ===\n";
 
-// 1. Test Inconclusive Attempt Tracking Logic
 $sessionAttempts = [];
 $evidenceKind = 'front';
 
-function simulatePrecheckAttempt(array &$sessionAttempts, string $kind, string $fileHash, string $qualityStatus, string $docTypeStatus, string $nameStatus, string $ocrStatus): array {
+function simulatePrecheckAttempt(array &$sessionAttempts, string $kind, string $fileHash, bool $qualityPassed, string $docTypeStatus, string $nameStatus, string $ocrStatus): array {
     if (!isset($sessionAttempts[$kind])) {
-        $sessionAttempts[$kind] = [
-            'count' => 0,
-            'counted_hashes' => []
-        ];
+        $sessionAttempts[$kind] = ['count'=>0, 'counted_hashes'=>[], 'status'=>'pending'];
     }
     $attemptData = &$sessionAttempts[$kind];
-    $isEngineFailure = in_array($ocrStatus, ['engine_error', 'timeout', 'engine_unavailable', 'file_unavailable'], true);
-    $isGenuineInconclusive = !$isEngineFailure && (
-        $qualityStatus === 'inconclusive' ||
-        $docTypeStatus === 'inconclusive' ||
-        $nameStatus === 'inconclusive'
-    );
-    $isConfirmedMismatch = ($docTypeStatus === 'mismatch' || $nameStatus === 'mismatch');
-    $isSevereQualityFailure = ($qualityStatus === 'retake_required');
-
-    if ($isGenuineInconclusive && !in_array($fileHash, $attemptData['counted_hashes'], true)) {
-        $attemptData['count']++;
-        $attemptData['counted_hashes'][] = $fileHash;
+    if ($attemptData['status'] === 'escalated') {
+        return ['status'=>'escalated','attempt'=>$attemptData['count'],'can_submit'=>true,'manual_review_available'=>true];
     }
-    $currentAttempt = $attemptData['count'];
-
-    $canSubmit = false;
-    $manualReviewAvailable = false;
-
-    if ($isEngineFailure) {
-        $canSubmit = false;
-    } elseif ($isSevereQualityFailure || $isConfirmedMismatch) {
-        $canSubmit = false;
-    } elseif ($qualityStatus === 'readable' && $docTypeStatus === 'match' && $nameStatus === 'match') {
-        $canSubmit = true;
-    } elseif ($isGenuineInconclusive) {
-        if ($currentAttempt >= 3) {
-            $manualReviewAvailable = true;
-            $canSubmit = true;
-        } else {
-            $canSubmit = false;
-        }
+    if (!$qualityPassed) {
+        $attemptData['status'] = 'quality_retry';
+        return ['status'=>'quality_retry','attempt'=>$attemptData['count'],'can_submit'=>false,'manual_review_available'=>false];
+    }
+    if (in_array($fileHash, $attemptData['counted_hashes'], true)) {
+        $attemptData['status'] = 'duplicate_retry';
+        return ['status'=>'duplicate_retry','attempt'=>$attemptData['count'],'can_submit'=>false,'manual_review_available'=>false];
+    }
+    if (!in_array($ocrStatus, ['ok','unreadable'], true)) {
+        $attemptData['status'] = 'check_error';
+        return ['status'=>'check_error','attempt'=>$attemptData['count'],'can_submit'=>false,'manual_review_available'=>false];
+    }
+    if ($attemptData['count'] >= 3) {
+        $attemptData['status'] = 'attempt_limit_reached';
+        return ['status'=>'attempt_limit_reached','attempt'=>3,'can_submit'=>false,'manual_review_available'=>false];
     }
 
+    $attemptData['count']++;
+    $attemptData['counted_hashes'][] = $fileHash;
+    $passed = $docTypeStatus === 'match' && $nameStatus === 'match';
+    $attemptData['status'] = $passed ? 'passed' : ($attemptData['count'] >= 3 ? 'escalated' : 'inconclusive_retry');
     return [
-        'attempt' => $currentAttempt,
-        'can_submit' => $canSubmit,
-        'manual_review_available' => $manualReviewAvailable
+        'status'=>$attemptData['status'],
+        'attempt'=>$attemptData['count'],
+        'can_submit'=>$passed || $attemptData['status'] === 'escalated',
+        'manual_review_available'=>$attemptData['status'] === 'escalated'
     ];
 }
 
-// Attempt 1: Inconclusive
-$r1 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash1', 'readable', 'match', 'inconclusive', 'ok');
-testAssert($r1['attempt'] === 1 && !$r1['can_submit'] && !$r1['manual_review_available'], 'attempt 1 inconclusive increments count and blocks submission');
+$qualityRetry = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'blur-hash', false, 'inconclusive', 'inconclusive', 'unreadable');
+testAssert($qualityRetry['status'] === 'quality_retry' && $qualityRetry['attempt'] === 0 && !$qualityRetry['can_submit'], 'poor quality does not consume an attempt');
 
-// Repeat with same file hash: must not double-count
-$r1_dup = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash1', 'readable', 'match', 'inconclusive', 'ok');
-testAssert($r1_dup['attempt'] === 1 && !$r1_dup['can_submit'], 'identical file hash does not increment attempt count');
+$r1 = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash1', true, 'mismatch', 'inconclusive', 'ok');
+testAssert($r1['status'] === 'inconclusive_retry' && $r1['attempt'] === 1 && !$r1['can_submit'], 'attempt 1 mismatch increments count and blocks submission');
 
-// Attempt with OCR engine timeout: must NOT count as genuine inconclusive attempt
-$r_timeout = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash_timeout', 'readable', 'inconclusive', 'inconclusive', 'timeout');
-testAssert($r_timeout['attempt'] === 1 && !$r_timeout['can_submit'], 'engine timeout does not increment inconclusive attempt count');
+$r1Duplicate = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash1', true, 'mismatch', 'inconclusive', 'ok');
+testAssert($r1Duplicate['status'] === 'duplicate_retry' && $r1Duplicate['attempt'] === 1, 'identical file hash does not increment attempt count');
 
-// Attempt 2: Inconclusive with new hash
-$r2 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash2', 'inconclusive', 'match', 'match', 'ok');
-testAssert($r2['attempt'] === 2 && !$r2['can_submit'] && !$r2['manual_review_available'], 'attempt 2 increments count to 2 and blocks submission');
+$rTimeout = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash-timeout', true, 'inconclusive', 'inconclusive', 'timeout');
+testAssert($rTimeout['status'] === 'check_error' && $rTimeout['attempt'] === 1, 'engine timeout does not consume an attempt');
 
-// Attempt 3: Inconclusive with new hash -> Threshold reached!
-$r3 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash3', 'readable', 'inconclusive', 'match', 'ok');
-testAssert($r3['attempt'] === 3 && $r3['can_submit'] && $r3['manual_review_available'], 'attempt 3 unlocks manual review and allows submission');
+$r2 = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash2', true, 'match', 'mismatch', 'ok');
+testAssert($r2['status'] === 'inconclusive_retry' && $r2['attempt'] === 2 && !$r2['can_submit'], 'attempt 2 mismatch leaves one final attempt');
 
-// Attempt 4: Confirmed mismatch even after 3 attempts -> MUST REMAIN BLOCKED
-$r4 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash4', 'readable', 'mismatch', 'match', 'ok');
-testAssert(!$r4['can_submit'] && !$r4['manual_review_available'], 'confirmed mismatch remains strictly blocked even after reaching attempt threshold');
+$r3 = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash3', true, 'inconclusive', 'mismatch', 'ok');
+testAssert($r3['status'] === 'escalated' && $r3['attempt'] === 3 && $r3['can_submit'] && $r3['manual_review_available'], 'attempt 3 enables manual-review submission');
 
-// Attempt 5: Severe blur even after 3 attempts -> MUST REMAIN BLOCKED
-$r5 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash5', 'retake_required', 'match', 'match', 'ok');
-testAssert(!$r5['can_submit'] && !$r5['manual_review_available'], 'severe blur remains strictly blocked even after reaching attempt threshold');
+$r4 = simulatePrecheckAttempt($sessionAttempts, $evidenceKind, 'hash4', true, 'match', 'match', 'ok');
+testAssert($r4['status'] === 'escalated' && $r4['attempt'] === 3, 'escalated state locks additional OCR retries');
 
-// Attempt 6: Full pass -> allowed
-$r6 = simulatePrecheckAttempt($sessionAttempts, 'front', 'hash6', 'readable', 'match', 'match', 'ok');
-testAssert($r6['can_submit'] && !$r6['manual_review_available'], 'clean pass allows submission without manual review flag');
+$passSession = [];
+$pass = simulatePrecheckAttempt($passSession, $evidenceKind, 'pass-hash', true, 'match', 'match', 'ok');
+testAssert($pass['status'] === 'passed' && $pass['attempt'] === 1 && $pass['can_submit'] && !$pass['manual_review_available'], 'successful checks permit normal submission');
 
 // 2. Test Cryptographic Hash Validation
 $sessionPrecheck = [
     'front' => [
         'token' => 'abc123token',
-        'sha256' => '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', // sha256('test')
+        'sha256' => '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08',
         'document_type' => 'Philippine National ID',
         'registered_name' => 'Juan Dela Cruz',
         'quality_status' => 'readable',
@@ -110,17 +91,12 @@ $sessionPrecheck = [
     ]
 ];
 
-// Valid hash matching
-$fileContent = 'test';
-$submittedHash = hash('sha256', $fileContent);
+$submittedHash = hash('sha256', 'test');
 testAssert(hash_equals($sessionPrecheck['front']['sha256'], $submittedHash), 'valid file matches session SHA-256 precheck');
 
-// Tampered file hash
-$tamperedContent = 'tampered_data';
-$tamperedHash = hash('sha256', $tamperedContent);
+$tamperedHash = hash('sha256', 'tampered_data');
 testAssert(!hash_equals($sessionPrecheck['front']['sha256'], $tamperedHash), 'tampered file is rejected against precheck hash');
 
-// Expiration test
 $expiredPrecheck = $sessionPrecheck['front'];
 $expiredPrecheck['expires_at'] = time() - 10;
 testAssert(time() > $expiredPrecheck['expires_at'], 'expired precheck correctly detected');

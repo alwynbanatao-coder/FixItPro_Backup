@@ -1222,8 +1222,11 @@ final class SpecificQuoteTravelService {
         });
     }
 
-    public function resolveCompletionDispute(int $bookingId, string $reason): void {
-        $this->atomic(function () use ($bookingId, $reason): void {
+    public function resolveCompletionDispute(int $bookingId, string $reason, string $decision = 'resolved'): void {
+        if (!in_array($decision, ['upheld', 'not_upheld', 'resolved', 'dismissed'], true)) {
+            throw new InvalidArgumentException('Choose a valid completion-dispute outcome.');
+        }
+        $this->atomic(function () use ($bookingId, $reason, $decision): void {
             if (!self::completionSchemaReady($this->p)) {
                 throw new DomainException('Completion dispute review is unavailable on this schema.', 409);
             }
@@ -1253,7 +1256,7 @@ final class SpecificQuoteTravelService {
             }
             recordAdminAudit($this->p, $adminId, 'booking.completion_dispute_reviewed', 'booking', $bookingId, $reason,
                 ['requires_admin_review' => 1, 'completion_status' => 'disputed'],
-                ['requires_admin_review' => 0, 'completion_status' => 'disputed']);
+                ['requires_admin_review' => 0, 'completion_status' => 'disputed', 'resolution_outcome' => $decision]);
             foreach ([(int)$b['customer_id'], (int)$b['worker_id']] as $recipientId) {
                 $this->notify($recipientId, 'Completion Dispute Reviewed',
                     "Booking #{$bookingId}: An administrator reviewed the completion dispute. The original disputed report remains on record.",

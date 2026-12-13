@@ -231,3 +231,82 @@ body.has-sidebar .page-header h1 { font-family: 'Wix Madefor Display', sans-seri
 .admin-table-scroll table tbody td {
   padding-block: 0.72rem;
 }
+
+.accountability-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 1rem; }
+.accountability-metric-note strong { font-family: 'Instrument Sans', sans-serif; font-size: .98rem; line-height: 1.35; }
+.accountability-role-tabs { display: flex; gap: .35rem; overflow-x: auto; padding: .3rem; margin-bottom: .85rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); }
+.accountability-role-tabs a { display: inline-flex; align-items: center; min-height: 40px; padding: .45rem .9rem; border-radius: 9999px; color: var(--text-secondary); font-size: .86rem; font-weight: 650; text-decoration: none; white-space: nowrap; }
+.accountability-role-tabs a:hover, .accountability-role-tabs a:focus-visible { color: var(--color-primary-text); background: var(--bg-secondary); }
+.accountability-role-tabs a.is-active { color: #fff; background: var(--action-primary); }
+.accountability-filter-panel { margin-bottom: 1rem; }
+.accountability-filter-panel label { display: grid; gap: .35rem; color: var(--text-secondary); font-size: .82rem; font-weight: 650; }
+.accountability-sort-note { margin: .7rem 0 0; color: var(--text-muted); font-size: .8rem; }
+.accountability-user-table table { min-width: 1020px; }
+.accountability-user-table td:first-child { min-width: 16rem; }
+.accountability-user-badges { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .45rem; }
+.accountability-count { display: block; font-size: .8rem; font-weight: 650; white-space: nowrap; }
+.accountability-open-count { display: block; margin-top: .25rem; color: var(--color-warning); font-size: .75rem; }
+.accountability-modal { width: min(1080px, calc(100vw - 2rem)); max-width: 1080px; max-height: calc(100dvh - 2rem); padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); color: var(--text-primary); box-shadow: var(--shadow-lg); }
+.accountability-modal[open] { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.accountability-modal::backdrop { background: rgb(15 23 42 / .58); }
+.accountability-modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem 1.2rem; border-bottom: 1px solid var(--border); }
+.accountability-modal-header h2 { margin: 0; font: 700 1.35rem/1.2 'Wix Madefor Display', sans-serif; }
+.accountability-modal-header p { display: flex; align-items: center; flex-wrap: wrap; gap: .4rem; margin: .45rem 0 0; color: var(--text-secondary); font-size: .85rem; }
+.accountability-modal-close { min-height: 40px; flex: none; }
+.accountability-modal-tabs { display: flex; gap: .35rem; overflow-x: auto; padding: .55rem 1rem; border-bottom: 1px solid var(--border); background: var(--bg-secondary); }
+.accountability-modal-tabs button, .accountability-category-filters button { min-height: 38px; padding: .4rem .8rem; border: 1px solid var(--border); border-radius: 9999px; background: var(--bg-card); color: var(--text-secondary); font: inherit; font-size: .82rem; font-weight: 650; white-space: nowrap; cursor: pointer; }
+.accountability-modal-tabs button:hover, .accountability-category-filters button:hover { border-color: var(--color-primary); color: var(--color-primary-text); }
+.accountability-modal-tabs button.is-active, .accountability-category-filters button.is-active { border-color: var(--action-primary); background: var(--action-primary); color: #fff; }
+.accountability-modal-body { min-height: 0; overflow: auto; padding: 1rem 1.2rem 1.3rem; }
+.accountability-modal-body [hidden] { display: none !important; }
+.accountability-timeline-summary { display: grid; gap: .6rem; margin-bottom: .9rem; }
+.accountability-timeline-summary > p { margin: 0; color: var(--text-secondary); font-size: .85rem; }
+.accountability-category-filters { display: flex; gap: .4rem; overflow-x: auto; padding: .1rem 0 .45rem; }
+.accountability-category-filters button { min-height: 36px; }
+.accountability-timeline { display: grid; gap: .75rem; }
+.accountability-incident { min-width: 0; padding: .9rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-card); }
+.accountability-incident[hidden] { display: none !important; }
+.accountability-incident-top { display: flex; align-items: flex-start; justify-content: space-between; gap: .8rem; }
+.accountability-incident-top h3 { margin: 0; font-size: .98rem; line-height: 1.35; }
+.accountability-incident-top p { margin: .3rem 0 0; color: var(--text-secondary); font-size: .8rem; }
+.accountability-incident-top a { color: var(--color-primary-text); font-weight: 650; }
+.accountability-finding-line { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin-top: .65rem; }
+.accountability-source-label { color: var(--text-muted); font-size: .74rem; }
+.accountability-incident-description { margin: .7rem 0 0; color: var(--text-primary); line-height: 1.55; overflow-wrap: anywhere; }
+.accountability-evidence-text, .accountability-resolution { margin-top: .7rem; padding: .7rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); color: var(--text-secondary); font-size: .82rem; overflow-wrap: anywhere; }
+.accountability-evidence-text strong, .accountability-resolution strong { color: var(--text-primary); }
+.accountability-evidence { display: grid; justify-items: start; gap: .35rem; margin-top: .7rem; color: var(--color-primary-text); font-size: .82rem; }
+.accountability-evidence a { color: inherit; font-weight: 650; }
+.accountability-evidence img { display: block; width: min(320px, 100%); max-height: 240px; object-fit: contain; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); }
+.accountability-resolution { display: grid; gap: .3rem; }
+.accountability-resolution p { margin: .2rem 0 0; white-space: pre-wrap; }
+.accountability-resolution-form { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); align-items: end; margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+.accountability-resolution-form > label { display: grid; gap: .35rem; color: var(--text-secondary); font-size: .8rem; font-weight: 650; }
+.accountability-resolution-form > label:last-of-type { grid-column: 1 / -1; }
+.accountability-resolution-form textarea { width: 100%; }
+.accountability-action-note { grid-column: 1 / -1; margin: 0; color: var(--text-muted); font-size: .8rem; }
+.accountability-empty { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.accountability-enforcement-intro h3, .accountability-modal-body > section > h3 { margin: 0; font-size: 1.05rem; }
+.accountability-enforcement-intro p { margin: .35rem 0 1rem; color: var(--text-secondary); font-size: .85rem; }
+.accountability-enforcement-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.accountability-control { align-content: start; padding: .9rem; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-secondary); }
+.accountability-control h4 { margin: 0; font-size: .92rem; }
+.accountability-control p { margin: 0; color: var(--text-secondary); font-size: .8rem; }
+.accountability-control label { display: grid; gap: .35rem; color: var(--text-secondary); font-size: .8rem; font-weight: 650; }
+.accountability-audit-table { margin-top: .75rem; }
+.accountability-audit-table table { min-width: 760px; }
+.accountability-audit-json { max-width: 30rem; max-height: 14rem; overflow: auto; padding: .65rem; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-secondary); color: var(--text-secondary); font: .75rem/1.45 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .accountability-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) {
+  .accountability-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .accountability-metric-note { grid-column: 1 / -1; }
+  .accountability-enforcement-grid { grid-template-columns: minmax(0, 1fr); }
+  .accountability-modal { width: calc(100vw - .75rem); max-height: calc(100dvh - .75rem); }
+  .accountability-modal-header { padding: .8rem; }
+  .accountability-modal-body { padding: .8rem; }
+  .accountability-modal-header h2 { font-size: 1.12rem; }
+  .accountability-modal-close { min-height: 44px; }
+  .accountability-incident-top { display: grid; }
+  .accountability-resolution-form { grid-template-columns: minmax(0, 1fr); }
+  .accountability-resolution-form > label:last-of-type { grid-column: auto; }
+}

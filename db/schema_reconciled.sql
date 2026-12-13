@@ -1421,13 +1421,18 @@ CREATE TABLE `worker_identity_prechecks` (
   `possible_duplicate` tinyint(1) DEFAULT NULL,
   `authenticity_status` enum('not_checked','unverified','requires_manual_review') NOT NULL DEFAULT 'not_checked',
   `recommendation` enum('none','review','resubmit') NOT NULL DEFAULT 'none',
+  `attempt_count` int(10) unsigned NOT NULL DEFAULT 0,
+  `escalated_at` datetime DEFAULT NULL,
+  `escalation_reason` varchar(1000) DEFAULT NULL,
+  `attempt_logs_json` longtext DEFAULT NULL,
   `created_at` timestamp NOT NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_worker_identity_precheck_group` (`worker_id`,`submission_group`),
   CONSTRAINT `fk_identity_precheck_worker` FOREIGN KEY (`worker_id`) REFERENCES `worker_profiles` (`id`) ON DELETE CASCADE,
   CONSTRAINT `chk_identity_quality_json` CHECK (`image_quality_results` is null or json_valid(`image_quality_results`)),
-  CONSTRAINT `chk_identity_ocr_json` CHECK (`ocr_results` is null or json_valid(`ocr_results`))
+  CONSTRAINT `chk_identity_ocr_json` CHECK (`ocr_results` is null or json_valid(`ocr_results`)),
+  CONSTRAINT `chk_identity_attempt_logs_json` CHECK (`attempt_logs_json` is null or json_valid(`attempt_logs_json`))
 ) ENGINE=InnoDB AUTO_INCREMENT=5 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 

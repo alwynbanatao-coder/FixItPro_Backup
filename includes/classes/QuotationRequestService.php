@@ -45,9 +45,14 @@ final class QuotationRequestService {
         try{$r=$fn();if($owns)$this->p->commit();else $this->p->exec('RELEASE SAVEPOINT phase3b_operation');return $r;}
         catch(Throwable $e){if($owns&&$this->p->inTransaction())$this->p->rollBack();elseif(!$owns)$this->p->exec('ROLLBACK TO SAVEPOINT phase3b_operation');throw $e;}
     }
-    private function actor(string $role):array {
+    private function actor(string $role,bool $requireBookingAccess=false):array {
         if(($_SESSION['user_role']??'')!==$role)throw new DomainException('Unauthorized quotation action.',403);
-        $q=$this->p->prepare('SELECT * FROM users WHERE id=? AND role=? AND is_active=1 AND email_verified_at IS NOT NULL FOR UPDATE');$q->execute([(int)($_SESSION['user_id']??0),$role]);$u=$q->fetch();if(!$u)throw new DomainException('Active verified account required.',403);return $u;
+        $q=$this->p->prepare('SELECT *, (booking_restricted_until > NOW()) AS booking_is_restricted FROM users WHERE id=? AND role=? AND is_active=1 AND email_verified_at IS NOT NULL FOR UPDATE');$q->execute([(int)($_SESSION['user_id']??0),$role]);$u=$q->fetch();if(!$u)throw new DomainException('Active verified account required.',403);
+        if($requireBookingAccess&&$role==='customer'&&!empty($u['booking_is_restricted'])){
+            $expiresAt=date('M j, Y g:i A',strtotime((string)$u['booking_restricted_until']));
+            throw new DomainException('New booking requests are restricted until '.$expiresAt.'.',403);
+        }
+        return $u;
     }
     public static function text($value,int $max=2000):string {
         if(!is_string($value)||trim($value)===''||mb_strlen(trim($value))>$max)throw new DomainException('Provide a meaningful value within the field length limit.');return trim($value);
@@ -58,10 +63,16 @@ final class QuotationRequestService {
         if($positive&&trim($whole.$part,'0')==='')throw new DomainException('Quantity must be positive.');return $whole.'.'.$part;
     }
     public static function quantity($value,string $unit,bool $enforceDiscrete=true):string {
-        $quantity=self::decimal($value,7,3,true);
-        $discrete=['job','visit','point','fixture','item','unit'];
-        if($enforceDiscrete&&in_array(strtolower(trim($unit)),$discrete,true)&&trim(substr(strrchr($quantity,'.'),1),'0')!=='')throw new DomainException('Quantity for '.$unit.' must be a whole number.');
-        return $quantity;
+        if(!is_string($value)&&!is_int($value))throw new DomainException('Enter a whole-number quantity.');
+        $quantity=(string)$value;
+        if(!preg_match('/\A[1-9][0-9]{0,6}\z/D',$quantity))throw new DomainException('Quantity for '.$unit.' must be a positive whole number.');
+        return $quantity.'.000';
+    }
+    private static function wholeAmount($value):string {
+        if(!is_string($value)&&!is_int($value))throw new DomainException('Enter a whole-number amount.');
+        $amount=(string)$value;
+        if(!preg_match('/\A(?:0|[1-9][0-9]{0,9})\z/D',$amount))throw new DomainException('Amounts must be whole numbers with no decimal places.');
+        return $amount.'.00';
     }
     private function booking(int $id,string $role,int $uid,bool $lock=true):array {
         $q=$this->p->prepare('SELECT * FROM bookings WHERE id=?'.($lock?' FOR UPDATE':''));$q->execute([$id]);$b=$q->fetch();
@@ -106,7 +117,7 @@ final class QuotationRequestService {
                 throw new DomainException($service['service_name_snapshot'].' quantity exceeds the customer request or approved amount. Explain the correction in at least five words for customer approval.');
         }
         if($method==='fixed'&&BookingService::countWords($scopeNote)<5)throw new DomainException('Describe the fixed-price included work and deliverables in at least five words.');
-        $amount=self::decimal($input['amount']??null,10,2,false);
+        $amount=self::wholeAmount($input['amount']??null);
         $lower=$service['reference_price_lower']??null;$upper=$service['reference_price_upper']??null;
         if($lower===null||$upper===null||!is_numeric($lower)||!is_numeric($upper)||(float)$lower<=0||(float)$upper<(float)$lower)
             throw new DomainException('The validated Service Price Range is unavailable for '.$service['service_name_snapshot'].'. Contact support before sending this quotation.');
@@ -285,7 +296,7 @@ final class QuotationRequestService {
         try {
         return $this->atomic(function()use($in, $jobPhotoPath):int{
             if(!AppointmentValidator::schedulingPreferencesEnabled($this->p))throw new DomainException('Flexible scheduling is unavailable until its isolated schema migration is applied.',503);
-            $u=$this->actor('customer');assertCustomerProfileAddressComplete($this->p,(int)$u['id']);assertCustomerDeclarations($this->p,(int)$u['id']);
+            $u=$this->actor('customer',true);assertCustomerProfileAddressComplete($this->p,(int)$u['id']);assertCustomerDeclarations($this->p,(int)$u['id']);
             $cancellationPolicy=BookingCancellation::enrollment($this->p);
             if($cancellationPolicy)BookingCancellation::validateAgreement($in,(string)$cancellationPolicy['version']);
             elseif(array_key_exists('cancellation_policy_version',$in))throw new DomainException(BookingCancellation::POLICY_CHANGED,422);
@@ -484,8 +495,8 @@ final class QuotationRequestService {
             foreach($materials as $material){if(!is_array($material))throw new DomainException('Invalid material item.');$sid=filter_var($material['service_id']??null,FILTER_VALIDATE_INT);if(!in_array($sid,$ids,true))throw new DomainException('Material service was not requested.');
                 $name=self::materialName($material['description']??null);$identity=mb_strtolower(preg_replace('/\s+/u',' ',$name));if(isset($seen[$identity]))throw new DomainException('Combine duplicate materials into one quantity, including materials shared across services.');$seen[$identity]=true;
                 $supplier=$material['supplied_by']??'';if(!in_array($supplier,['worker','customer'],true))throw new DomainException('Choose who supplies each material.');
-                $amount=self::decimal($material['unit_amount']??null,10,2,false);if($supplier==='customer'&&$amount!=='0.00')throw new DomainException('Customer-supplied materials cannot be charged.');
-                $lines[]=[$sid,'material',$name,self::decimal($material['quantity']??null,7,3,true),$amount,self::text($material['unit']??null,80),$supplier,null];
+                $amount=self::wholeAmount($material['unit_amount']??null);if($supplier==='customer'&&$amount!=='0.00')throw new DomainException('Customer-supplied materials cannot be charged.');
+                $lines[]=[$sid,'material',$name,self::quantity($material['quantity']??null,(string)($material['unit']??'unit'),false),$amount,self::text($material['unit']??null,80),$supplier,null];
             }
             $hasWorkerSuppliedMaterials = false;
             foreach ($materials as $material) {
@@ -533,7 +544,7 @@ final class QuotationRequestService {
             $revisionNote=self::text($in['revision_note']??null,1000);
             $ids=SpecificServiceDiscovery::ids($in['services']??null);sort($ids);
             if(isset($in['quantities'])&&!is_array($in['quantities']))throw new DomainException('Invalid service quantities.');
-            $quantities=[];foreach($ids as $id)$quantities[$id]=self::decimal($in['quantities'][$id]??'1',7,3,true);
+            $quantities=[];foreach($ids as $id)$quantities[$id]=self::quantity($in['quantities'][$id]??'1','service');
             $at=$onSiteVariation?(string)$b['scheduled_at']:self::text($in['proposed_at']??null,19);
             if((int)($b['total_days']??0)>1&&$at!==(string)$b['scheduled_at'])throw new DomainException('A multi-day quotation cannot change only the Day 1 appointment while leaving the other scheduled dates unchanged.');
             $duration=filter_var($in['duration_minutes']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1,'max_range'=>480]]);
@@ -602,8 +613,8 @@ final class QuotationRequestService {
             foreach($materials as $material){if(!is_array($material))throw new DomainException('Invalid material item.');$sid=filter_var($material['service_id']??null,FILTER_VALIDATE_INT);if(!in_array($sid,$ids,true))throw new DomainException('Material service was not included in the revision.');
                 $name=self::materialName($material['description']??null);$identity=mb_strtolower(preg_replace('/\s+/u',' ',$name));if(isset($seen[$identity]))throw new DomainException('Combine duplicate materials into one quantity, including materials shared across services.');$seen[$identity]=true;
                 $supplier=$material['supplied_by']??'';if(!in_array($supplier,['worker','customer'],true))throw new DomainException('Choose who supplies each material.');
-                $amount=self::decimal($material['unit_amount']??null,10,2,false);if($supplier==='customer'&&$amount!=='0.00')throw new DomainException('Customer-supplied materials cannot be charged.');
-                $lines[]=[$sid,'material',$name,self::decimal($material['quantity']??null,7,3,true),$amount,self::text($material['unit']??null,80),$supplier,null];
+                $amount=self::wholeAmount($material['unit_amount']??null);if($supplier==='customer'&&$amount!=='0.00')throw new DomainException('Customer-supplied materials cannot be charged.');
+                $lines[]=[$sid,'material',$name,self::quantity($material['quantity']??null,(string)($material['unit']??'unit'),false),$amount,self::text($material['unit']??null,80),$supplier,null];
             }
             // Ensure fk_3a_item_requested is satisfied without activating unapproved services on the active booking.
             $chkReq=$this->p->prepare('SELECT 1 FROM booking_requested_services WHERE booking_id=? AND service_id=?');
@@ -644,7 +655,7 @@ final class QuotationRequestService {
             $insert=$this->p->prepare('INSERT INTO booking_quotation_items(quotation_id,booking_id,service_id,item_type,description,quantity,unit_amount,unit_label,supplied_by,pricing_method) VALUES (?,?,?,?,?,?,?,?,?,?)');
             foreach($lines as $line)$insert->execute(array_merge([$qid,$bid],$line));
             $q=$this->p->prepare('SELECT COALESCE(SUM(line_amount),0) FROM booking_quotation_items WHERE quotation_id=?');$q->execute([$qid]);
-            $total=self::decimal((string)$q->fetchColumn(),16,2,false);
+            $total=self::wholeAmount((string)(int)round((float)$q->fetchColumn()));
             $this->p->prepare("UPDATE booking_quotations SET total_amount=?,status='offered' WHERE id=? AND status='draft'")->execute([$total,$qid]);
             ScopeReviewService::flagAmbiguousBooking($this->p,$bid,$scopeReview,(int)$u['id'],'worker');
             $this->event($b,(int)$u['id'],'worker','Revised quotation offered','Version '.$version.'; total PHP '.$total.'; pending customer approval (no reservation change or purchase authorization yet).',(int)$b['customer_id'],"quotation:$qid:offered");
@@ -820,7 +831,7 @@ final class QuotationRequestService {
         if($hasSettled)throw new DomainException('Variations are closed once a settlement is finalized.');
     }
     private static function moneyCents(string $amount): int {
-        $amount=self::decimal($amount,16,2,false);
+        $amount=self::wholeAmount($amount);
         [$whole,$fraction]=array_pad(explode('.',$amount,2),2,'00');
         return ((int)$whole*100)+(int)$fraction;
     }

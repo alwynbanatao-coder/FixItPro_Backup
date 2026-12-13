@@ -558,18 +558,16 @@ function workerIdentityOcrNameHint(array $ocrImages, ?array $nameComparison = nu
     return null;
 }
 
-/** Only an actual inconclusive screening result may advance manual-review attempts. */
-function workerIdentityPrecheckAttemptEligible(string $ocrStatus, string $qualityStatus,
-    string $docTypeStatus, string $nameStatus, bool $checkName): bool
+/** Only OCR checks on a passing-quality, supported image consume an attempt. */
+function workerIdentityPrecheckAttemptEligible(string $ocrStatus, bool $photoQualityPassed): bool
 {
-    if (!in_array($ocrStatus, ['ok', 'unreadable'], true) || $qualityStatus === 'retake_required') return false;
-    return $qualityStatus === 'inconclusive' || $docTypeStatus === 'inconclusive'
-        || ($checkName && $nameStatus === 'inconclusive');
+    return $photoQualityPassed && in_array($ocrStatus, ['ok', 'unreadable'], true);
 }
 
-function workerIdentityPrecheckAttemptKey(int $workerId, string $registeredName, string $documentType, string $evidenceKind): string
+/** Keep editable name and document type out of the key so they cannot reset the session limit. */
+function workerIdentityPrecheckAttemptKey(int $workerId, string $evidenceKind): string
 {
-    return hash('sha256', $workerId . '|' . $registeredName . '|' . $documentType . '|' . $evidenceKind);
+    return hash('sha256', $workerId . '|' . $evidenceKind);
 }
 
 /** Exact names are only claimed when first, surname and any supplied middle names agree. */

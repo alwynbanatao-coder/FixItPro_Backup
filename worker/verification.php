@@ -192,6 +192,9 @@ include __DIR__ . '/../includes/header.php';
           <span class="identity-slot-badge" id="identityBadge_<?= $kind ?>">Required</span>
         </div>
         <p class="identity-slot-hint"><?= e($slotHints[$kind]) ?></p>
+        <?php if ($kind === 'front'): ?>
+        <p class="identity-attempt-policy">Manual review can be requested after 3 different photos return inconclusive results. Confirmed mismatches and severe photo-quality issues do not count; correct those issues before continuing.</p>
+        <?php endif; ?>
 
         <div class="identity-action-row">
           <button type="button" class="btn btn-primary btn-sm identity-camera-button" data-kind="<?= $kind ?>">
@@ -207,7 +210,7 @@ include __DIR__ . '/../includes/header.php';
           <div class="identity-preview-meta">
             <span class="identity-preview-status"><?= svgIcon('checkmark', 14) ?> Photo captured</span>
             <button type="button" class="btn btn-ghost btn-sm identity-retake" data-kind="<?= $kind ?>">
-              <?= svgIcon('x-mark', 14) ?> Retake Photo
+              <?= svgIcon('x-mark', 14) ?> <span class="identity-retake-label">Retake Photo</span>
             </button>
           </div>
         </div>
@@ -242,8 +245,10 @@ include __DIR__ . '/../includes/header.php';
             </div>
           </div>
           <div class="precheck-message" id="precheckMsg_<?= $kind ?>" role="status"></div>
+          <div class="precheck-state-notice" id="precheckStateNotice_<?= $kind ?>" role="status" aria-live="polite" hidden></div>
+          <p class="precheck-attempt-count" id="precheckAttemptCount_<?= $kind ?>" role="status" aria-live="polite">Only new photos that pass the quality check use one of your 3 attempts.</p>
           <div class="precheck-manual-review-prompt" id="precheckManualReview_<?= $kind ?>" hidden>
-            <strong>Manual Review Eligible:</strong> 3 automated screening attempts were inconclusive. You may submit this photo for manual administrator assessment.
+            <strong>Manual Review Available:</strong> Three passing-quality ID checks did not match. Submit the complete ID and selfie set to create an administrator review request.
           </div>
           <div class="precheck-name-mismatch-prompt" id="precheckNameMismatch_<?= $kind ?>" hidden style="margin-top:0.5rem;padding:0.6rem 0.75rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:0.75rem;">
             <?= svgIcon('info', 14) ?> <span>Is your account name different from your ID? You can update your registered name in <a href="/worker/profile.php" style="color:var(--color-primary);text-decoration:underline;font-weight:600;">My Profile</a> before submitting.</span>

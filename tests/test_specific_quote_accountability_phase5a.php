@@ -176,10 +176,16 @@ try {
     $incs = SpecificQuoteAccountabilityService::listForBooking($p, $bid);
     p4acheck($cNs === 0 && count($incs) === 1 && $incs[0]['incident_type'] === 'worker_no_show', 'HTTP POST report_no_show creates worker_no_show incident');
 
-    [$cAdm, $admHtml] = p4asub('admin/complaints.php', (int)$fx['admin'], 'admin', 'GET', [], ['tab' => 'accountability']);
-    p4acheck($cAdm === 0 && str_contains($admHtml, 'Specific-Quote Accountability Incidents') && str_contains($admHtml, 'worker_no_show'), 'admin/complaints.php?tab=accountability renders incident');
-    [$cTracker, $trackerHtml] = p4asub('admin/accountability.php', (int)$fx['admin'], 'admin', 'GET', [], ['type' => 'worker_no_show']);
-    p4acheck($cTracker === 0 && str_contains($trackerHtml, 'Cancellation &amp; No-Show Tracker') && str_contains($trackerHtml, 'value="' . $incs[0]['id'] . '"'), 'Dedicated tracker filters and displays the actual no-show incident');
+    [$cAdm, $admHtml] = p4asub('admin/accountability.php', (int)$fx['admin'], 'admin', 'GET', [], ['user' => (string)$fx['worker']]);
+    p4acheck($cAdm === 0, 'Unified accountability review request succeeds');
+    p4acheck(str_contains($admHtml, 'Worker &amp; Customer Accountability'), 'Unified accountability page renders');
+    p4acheck(str_contains($admHtml, 'No-Shows'), 'Unified accountability metrics include no-show counts');
+    p4acheck(str_contains($admHtml, 'value="' . $incs[0]['id'] . '"'),
+        'Unified accountability review displays the worker no-show incident');
+    [$cTracker, $trackerHtml] = p4asub('admin/accountability.php', (int)$fx['admin'], 'admin', 'GET', [], ['user' => (string)$fx['worker']]);
+    p4acheck($cTracker === 0 && str_contains($trackerHtml, 'No-Shows')
+        && str_contains($trackerHtml, 'value="' . $incs[0]['id'] . '"'),
+        'Unified accountability timeline includes the no-show case action');
 
     // Worker can view and submit justification on worker/dashboard.php even though booking is cancelled!
     [$cWd, $wdHtml] = p4asub('worker/dashboard.php', (int)$fx['worker'], 'worker', 'GET');

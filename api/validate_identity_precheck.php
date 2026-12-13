@@ -101,6 +101,9 @@ $selectedDocType = (string)($_POST['document_type'] ?? '');
 if (!in_array($selectedDocType, $supportedTypes, true)) {
     precheckJsonResponse(['success' => false, 'error' => 'Please select a supported government ID type.'], 400);
 }
+if ($evidenceKind === 'front' && trim($registeredName) === '') {
+    precheckJsonResponse(['success' => false, 'error' => 'Enter your first and last name before checking your ID photo.'], 422);
+}
 
 // Applicable single-side document formats are not unnecessarily rejected or asked for back side
 if ($evidenceKind === 'back' && $selectedDocType === 'Philippine Passport') {
@@ -166,6 +169,207 @@ if (($quality['status'] ?? '') === 'invalid' || $ocrStatus === 'unsupported_imag
     $qualityStatus = 'retake_required';
 } elseif ($qualityReasons || $ocrStatus === 'unreadable') {
     $qualityStatus = 'inconclusive';
+}
+$photoQualityPassed = ($quality['status'] ?? '') === 'pass' && !$qualityReasons;
+
+if (!isset($_SESSION['identity_precheck_attempts']) || !is_array($_SESSION['identity_precheck_attempts'])) {
+    $_SESSION['identity_precheck_attempts'] = [];
+}
+$attemptKey = workerIdentityPrecheckAttemptKey($userId, $evidenceKind);
+$attemptExpiresAt = (int)($_SESSION['identity_precheck_attempts'][$attemptKey]['expires_at'] ?? 0);
+if (!isset($_SESSION['identity_precheck_attempts'][$attemptKey])
+    || !is_array($_SESSION['identity_precheck_attempts'][$attemptKey])
+    || (int)($_SESSION['identity_precheck_attempts'][$attemptKey]['version'] ?? 0) !== 3
+    || $attemptExpiresAt <= time()) {
+    $_SESSION['identity_precheck_attempts'][$attemptKey] = [
+        'version' => 3,
+        'count' => 0,
+        'counted_hashes' => [],
+        'logs' => [],
+        'status' => 'pending',
+        'expires_at' => time() + 3600
+    ];
+}
+$attemptData = &$_SESSION['identity_precheck_attempts'][$attemptKey];
+$attemptData['count'] = min(3, max(0, (int)($attemptData['count'] ?? 0)));
+$attemptData['counted_hashes'] = is_array($attemptData['counted_hashes'] ?? null)
+    ? $attemptData['counted_hashes'] : [];
+$attemptData['logs'] = is_array($attemptData['logs'] ?? null) ? $attemptData['logs'] : [];
+$attemptData['expires_at'] = time() + 3600;
+
+if (($attemptData['status'] ?? '') === 'escalated') {
+    $boundResult = $_SESSION['identity_precheck_results'][$evidenceKind] ?? [];
+    $sameBoundImage = is_array($boundResult)
+        && hash_equals((string)($boundResult['sha256'] ?? ''), $fileHash)
+        && !empty($boundResult['can_submit'])
+        && ($boundResult['document_type'] ?? '') === $selectedDocType
+        && ($boundResult['registered_name'] ?? '') === $registeredName
+        && (int)($boundResult['worker_id'] ?? -1) === $userId;
+    precheckJsonResponse([
+        'success' => true,
+        'client_seq' => $clientSeq,
+        'kind' => $evidenceKind,
+        'status' => 'escalated',
+        'attempt_count' => 3,
+        'max_attempts' => 3,
+        'remaining_attempts' => 0,
+        'failed_checks' => $attemptData['last_failed_checks'] ?? [],
+        'can_submit' => $sameBoundImage,
+        'manual_review_available' => true,
+        'recommendation' => 'needs_manual_review',
+        'guidance' => $sameBoundImage
+            ? 'Maximum automated attempts (3/3) reached. Submit your ID and selfie for manual administrator review.'
+            : 'The 3-attempt limit has been reached. Use the ID photo already checked for submission; no further OCR retries are available.'
+    ]);
+}
+
+$previousBoundResult = $_SESSION['identity_precheck_results'][$evidenceKind] ?? [];
+if (is_array($previousBoundResult)
+    && hash_equals((string)($previousBoundResult['sha256'] ?? ''), $fileHash)
+    && ($previousBoundResult['status'] ?? '') === 'passed'
+    && !empty($previousBoundResult['can_submit'])
+    && (int)($previousBoundResult['expires_at'] ?? 0) > time()
+    && ($previousBoundResult['document_type'] ?? '') === $selectedDocType
+    && ($previousBoundResult['registered_name'] ?? '') === $registeredName
+    && (int)($previousBoundResult['worker_id'] ?? -1) === $userId) {
+    $previousBoundResult['expires_at'] = time() + 3600;
+    $_SESSION['identity_precheck_results'][$evidenceKind] = $previousBoundResult;
+    precheckJsonResponse([
+        'success' => true,
+        'client_seq' => $clientSeq,
+        'kind' => $evidenceKind,
+        'status' => 'passed',
+        'attempt_count' => (int)$attemptData['count'],
+        'max_attempts' => 3,
+        'remaining_attempts' => max(0, 3 - (int)$attemptData['count']),
+        'quality' => ['status' => $previousBoundResult['quality_status'] ?? 'readable', 'label' => 'Photo Quality Passed'],
+        'document_type' => [
+            'status' => $previousBoundResult['doc_type_status'] ?? 'match',
+            'label' => 'Match',
+            'selected' => $selectedDocType
+        ],
+        'name' => [
+            'status' => $previousBoundResult['name_status'] ?? 'match',
+            'label' => 'Match',
+            'candidate' => $previousBoundResult['extracted_candidate'] ?? null
+        ],
+        'can_submit' => true,
+        'manual_review_available' => false,
+        'recommendation' => 'prechecks_passed',
+        'guidance' => 'All checks passed. Your previously verified ID photo is ready for submission.'
+    ]);
+}
+unset($_SESSION['identity_precheck_results'][$evidenceKind]);
+if (!$photoQualityPassed) {
+    $attemptData['status'] = 'quality_retry';
+    $attemptData['expires_at'] = time() + 3600;
+    precheckJsonResponse([
+        'success' => true,
+        'client_seq' => $clientSeq,
+        'kind' => $evidenceKind,
+        'status' => 'quality_retry',
+        'attempt_count' => (int)$attemptData['count'],
+        'max_attempts' => 3,
+        'remaining_attempts' => max(0, 3 - (int)$attemptData['count']),
+        'failed_checks' => ['photo_quality' => [
+            'status' => $qualityStatus,
+            'reasons' => $qualityReasons
+        ]],
+        'quality' => [
+            'status' => $qualityStatus,
+            'label' => $qualityStatus === 'retake_required' ? 'Unclear Photo' : 'Quality Inconclusive',
+            'reasons' => $qualityReasons
+        ],
+        'can_submit' => false,
+        'manual_review_available' => false,
+        'guidance' => 'Photo quality did not pass. This upload did not use an automated attempt; retake a clear, well-lit photo.'
+    ]);
+}
+
+$boundResult = $previousBoundResult;
+$isDuplicatePhoto = in_array($fileHash, $attemptData['counted_hashes'], true);
+if ($isDuplicatePhoto) {
+    $hasPriorPass = is_array($boundResult)
+        && hash_equals((string)($boundResult['sha256'] ?? ''), $fileHash)
+        && ($boundResult['status'] ?? '') === 'passed'
+        && !empty($boundResult['can_submit'])
+        && ($boundResult['document_type'] ?? '') === $selectedDocType
+        && ($boundResult['registered_name'] ?? '') === $registeredName
+        && (int)($boundResult['worker_id'] ?? -1) === $userId;
+    if ($hasPriorPass) {
+        $boundResult['expires_at'] = time() + 3600;
+        $_SESSION['identity_precheck_results'][$evidenceKind] = $boundResult;
+        precheckJsonResponse([
+            'success' => true,
+            'client_seq' => $clientSeq,
+            'kind' => $evidenceKind,
+            'status' => 'passed',
+            'attempt_count' => (int)$attemptData['count'],
+            'max_attempts' => 3,
+            'remaining_attempts' => max(0, 3 - (int)$attemptData['count']),
+            'quality' => ['status' => $boundResult['quality_status'] ?? 'readable', 'label' => 'Photo Quality Passed'],
+            'document_type' => [
+                'status' => $boundResult['doc_type_status'] ?? 'match',
+                'label' => 'Match',
+                'selected' => $selectedDocType
+            ],
+            'name' => [
+                'status' => $boundResult['name_status'] ?? 'match',
+                'label' => 'Match',
+                'candidate' => $boundResult['extracted_candidate'] ?? null
+            ],
+            'can_submit' => true,
+            'manual_review_available' => false,
+            'recommendation' => 'prechecks_passed',
+            'guidance' => 'All checks passed. Your previously verified ID photo is ready for submission.'
+        ]);
+    }
+    if (is_array($boundResult)
+        && hash_equals((string)($boundResult['sha256'] ?? ''), $fileHash)
+        && ($boundResult['status'] ?? '') === 'passed'
+        && !empty($boundResult['can_submit'])) {
+        $boundResult['expires_at'] = time() + 3600;
+        $_SESSION['identity_precheck_results'][$evidenceKind] = $boundResult;
+    }
+    $attemptData['status'] = 'duplicate_retry';
+    precheckJsonResponse([
+        'success' => true,
+        'client_seq' => $clientSeq,
+        'kind' => $evidenceKind,
+        'status' => 'duplicate_retry',
+        'attempt_count' => (int)$attemptData['count'],
+        'max_attempts' => 3,
+        'remaining_attempts' => max(0, 3 - (int)$attemptData['count']),
+        'can_submit' => false,
+        'manual_review_available' => false,
+        'recommendation' => 'retry',
+        'guidance' => 'This exact image was already checked and does not use another attempt. Upload or capture a new clear photo.'
+    ]);
+}
+
+if ((int)$attemptData['count'] >= 3) {
+    if (is_array($previousBoundResult)
+        && ($previousBoundResult['status'] ?? '') === 'passed'
+        && !empty($previousBoundResult['can_submit'])
+        && ($previousBoundResult['document_type'] ?? '') === $selectedDocType
+        && ($previousBoundResult['registered_name'] ?? '') === $registeredName
+        && (int)($previousBoundResult['worker_id'] ?? -1) === $userId) {
+        $_SESSION['identity_precheck_results'][$evidenceKind] = $previousBoundResult;
+    }
+    $attemptData['status'] = 'attempt_limit_reached';
+    precheckJsonResponse([
+        'success' => true,
+        'client_seq' => $clientSeq,
+        'kind' => $evidenceKind,
+        'status' => 'attempt_limit_reached',
+        'attempt_count' => 3,
+        'max_attempts' => 3,
+        'remaining_attempts' => 0,
+        'can_submit' => false,
+        'manual_review_available' => false,
+        'recommendation' => 'retry',
+        'guidance' => 'All three passing-quality ID checks are already used. Continue with the ID photo that was checked; no further OCR attempts are available.'
+    ]);
 }
 
 $ocrImages = [$evidenceKind => $ocrResult];
@@ -238,89 +442,95 @@ $idTextSupported = $ocrStatus === 'ok' && count($confidentWords) >= 4
 $documentMarkersRecognized = $idTextSupported && $docTypeStatus !== 'inconclusive';
 $holderFieldsRecognized = $extractedCandidate !== null;
 
-// 10. Attempt Tracking & Three-Inconclusive-Attempt Policy
-if (!isset($_SESSION['identity_precheck_attempts']) || !is_array($_SESSION['identity_precheck_attempts'])) {
-    $_SESSION['identity_precheck_attempts'] = [];
+// 10. Count one official attempt for each new, passing-quality ID image.
+$officialAttemptEligible = workerIdentityPrecheckAttemptEligible($ocrStatus, $photoQualityPassed);
+$isEngineFailure = !in_array($ocrStatus, ['ok', 'unreadable', 'unsupported_image'], true);
+$failedChecks = [];
+if ($docTypeStatus !== 'match') {
+    $failedChecks['government_id_type'] = [
+        'status' => $docTypeStatus,
+        'selected' => $selectedDocType,
+        'detected' => $detectName
+    ];
 }
-$attemptKey = workerIdentityPrecheckAttemptKey($userId, $registeredName, $selectedDocType, $evidenceKind);
-if (!isset($_SESSION['identity_precheck_attempts'][$attemptKey])) {
-    $_SESSION['identity_precheck_attempts'][$attemptKey] = [
-        'count' => 0,
-        'counted_hashes' => []
+if ($evidenceKind === 'front' && $nameStatus !== 'match') {
+    $failedChecks['registered_name'] = [
+        'status' => $nameStatus,
+        'candidate' => $extractedCandidate
     ];
 }
 
-$attemptData = &$_SESSION['identity_precheck_attempts'][$attemptKey];
-$isEngineFailure = !in_array($ocrStatus, ['ok', 'unreadable', 'unsupported_image'], true);
-$isRejectedImage = $ocrStatus === 'unsupported_image' || ($quality['status'] ?? '') === 'invalid';
-$isSevereQualityFailure = ($qualityStatus === 'retake_required');
-$isGenuineInconclusive = !$isRejectedImage && workerIdentityPrecheckAttemptEligible($ocrStatus,
-    $qualityStatus, $docTypeStatus, $nameStatus, $evidenceKind === 'front' && $registeredName !== '');
-$isConfirmedMismatch = ($docTypeStatus === 'mismatch' || ($evidenceKind === 'front' && $nameStatus === 'mismatch'));
-
-// Increment attempt counter for genuine inconclusive results with a new photo
-if ($isGenuineInconclusive && !in_array($fileHash, $attemptData['counted_hashes'], true)) {
-    $attemptData['count']++;
-    $attemptData['counted_hashes'][] = $fileHash;
-}
-$currentAttempt = $attemptData['count'];
-
-// Determine submission eligibility
 $canSubmit = false;
 $manualReviewAvailable = false;
 $guidance = '';
+$recommendation = 'none';
+$resultStatus = 'check_error';
+$currentAttempt = (int)$attemptData['count'];
 
-if ($isEngineFailure) {
-    $guidance = 'OCR engine was busy or timed out. Please try capturing or uploading again.';
-} elseif ($isRejectedImage) {
-    $guidance = 'This image cannot be processed as a valid ID photo. Please upload a clear JPG or PNG image.';
-} elseif ($isSevereQualityFailure) {
-    $canSubmit = false;
-    $guidance = in_array('severe_blur', $qualityReasons, true)
-        ? 'Your ID photo is too blurry. Please hold steady and upload a clearer, focused image.'
-        : (in_array('too_dark', $qualityReasons, true)
-            ? 'The photo is too dark. Please take the photo in good lighting.'
-            : 'The photo has severe glare or overexposure. Please avoid bright reflections.');
-} elseif ($isConfirmedMismatch) {
-    $canSubmit = false;
-    if ($docTypeStatus === 'mismatch') {
-        $guidance = 'The uploaded document appears to be ' . ($detectName ?: 'a different document') . ', not ' . $selectedDocType . '. Please upload the correct ID.';
-    } else {
-        $guidance = 'The name on the ID does not match your registered account name (' . $registeredName . '). Please verify your information or upload your own ID.';
-    }
-} elseif ($evidenceKind === 'back') {
-    if ($qualityStatus === 'readable' && $docTypeStatus !== 'mismatch') {
-        $canSubmit = true;
-        $guidance = 'Back ID photo quality verified. Ready for submission.';
-    } elseif ($isGenuineInconclusive) {
-        if ($currentAttempt >= 3) {
-            $manualReviewAvailable = true;
-            $canSubmit = true;
-            $guidance = 'You have reached 3 attempts with inconclusive automated screening. You may submit this photo for manual review.';
-        } else {
-            $remaining = 3 - $currentAttempt;
-            $guidance = 'Some details could not be read clearly on the back of your ID. Please retake the photo in flat, well-lit conditions (' . $remaining . ' attempt' . ($remaining === 1 ? '' : 's') . ' remaining before manual review option).';
-        }
-    }
-} elseif ($registeredName === '') {
-    $canSubmit = false;
-    $guidance = 'Photo quality and document type verified. Please enter your First Name and Last Name above so we can verify that the name matches your ID.';
-} elseif ($qualityStatus === 'readable' && $docTypeStatus === 'match' && $nameStatus === 'match') {
-    // Full automated pass
-    $canSubmit = true;
-    $guidance = 'All checks passed. Your ID is ready for submission.';
-} elseif ($isGenuineInconclusive) {
-    if ($currentAttempt >= 3) {
-        $manualReviewAvailable = true;
-        $canSubmit = true;
-        $guidance = 'You have reached 3 attempts with inconclusive automated screening. You may submit this photo for manual review by platform administrators.';
-    } else {
-        $remaining = 3 - $currentAttempt;
-        $guidance = 'Some details could not be read clearly. Please retake the photo in flat, well-lit conditions (' . $remaining . ' attempt' . ($remaining === 1 ? '' : 's') . ' remaining before manual review option).';
-    }
+if (!$officialAttemptEligible) {
+    $guidance = $isEngineFailure
+        ? 'The OCR service could not complete this check. No attempt was used; please try again.'
+        : 'The ID photo could not be screened. Please retake a clear, well-lit photo.';
+    $attemptData['status'] = 'check_error';
 } else {
-    $guidance = 'Please review your document photo.';
+    $isNewPhoto = !in_array($fileHash, $attemptData['counted_hashes'], true);
+    if ($isNewPhoto && $currentAttempt < 3) {
+        $currentAttempt++;
+        $attemptData['count'] = $currentAttempt;
+        $attemptData['counted_hashes'][] = $fileHash;
+        $attemptLog = [
+            'attempt_count' => $currentAttempt,
+            'sha256' => $fileHash,
+            'staged_path' => $stagedFilePath,
+            'timestamp' => gmdate('c'),
+            'quality' => ['status' => 'pass', 'reasons' => $qualityReasons],
+            'document_type' => [
+                'status' => $docTypeStatus,
+                'selected' => $selectedDocType,
+                'detected' => $detectName
+            ],
+            'name' => [
+                'status' => $nameStatus,
+                'candidate' => $extractedCandidate
+            ],
+            'failed_checks' => array_keys($failedChecks),
+            'ocr_text' => (string)($ocrResult['text'] ?? '')
+        ];
+        $attemptData['logs'][] = $attemptLog;
+        $attemptData['logs'] = array_slice($attemptData['logs'], -3);
+    }
+
+    $hasOfficialFailure = $failedChecks !== [];
+    if (!$hasOfficialFailure) {
+        $resultStatus = 'passed';
+        $canSubmit = true;
+        $recommendation = 'prechecks_passed';
+        $guidance = 'All checks passed. Your ID is ready for submission.';
+    } elseif ($currentAttempt >= 3) {
+        $resultStatus = 'escalated';
+        $canSubmit = true;
+        $manualReviewAvailable = true;
+        $recommendation = 'needs_manual_review';
+        $attemptData['status'] = 'escalated';
+        $attemptData['last_failed_checks'] = $failedChecks;
+        $guidance = 'Maximum automated attempts (3/3) reached. Submit your ID and selfie for manual administrator review.';
+    } else {
+        $resultStatus = 'inconclusive_retry';
+        $recommendation = 'retry';
+        $attemptData['status'] = 'inconclusive_retry';
+        $attemptData['last_failed_checks'] = $failedChecks;
+        $remaining = 3 - $currentAttempt;
+        $failedLabels = [];
+        if (isset($failedChecks['government_id_type'])) $failedLabels[] = 'Government ID Type';
+        if (isset($failedChecks['registered_name'])) $failedLabels[] = 'Registered Name';
+        $guidance = 'Attempt ' . $currentAttempt . ' of 3 failed: ' . implode(' and ', $failedLabels)
+            . ' did not match. ' . $remaining . ' attempt' . ($remaining === 1 ? '' : 's')
+            . ' remaining before escalation to administrator review.';
+    }
 }
+$attemptData['status'] = $resultStatus;
+$attemptData['last_failed_checks'] = $failedChecks;
+
 if ((int)($ocrResult['orientation_degrees'] ?? 0) !== 0) {
     $guidance .= ' OCR rotated a temporary copy for screening; the preview still shows your original photo.';
 }
@@ -334,6 +544,7 @@ $_SESSION['identity_precheck_results'][$evidenceKind] = [
     'token' => $token,
     'sha256' => $fileHash,
     'staged_path' => $stagedFilePath,
+    'status' => $resultStatus,
     'document_type' => $selectedDocType,
     'worker_id' => $userId,
     'registration_precheck' => $isRegistration,
@@ -345,6 +556,10 @@ $_SESSION['identity_precheck_results'][$evidenceKind] = [
     'extracted_candidate' => $extractedCandidate,
     'can_submit' => $canSubmit,
     'manual_review_available' => $manualReviewAvailable,
+    'recommendation' => $recommendation,
+    'failed_checks' => $failedChecks,
+    'attempt_count' => $currentAttempt,
+    'attempt_logs' => array_values($attemptData['logs']),
     'ocr_orientation_degrees' => (int)($ocrResult['orientation_degrees'] ?? 0),
     // Privacy-safe diagnostics stay in the bound session. Never persist OCR words,
     // personal text, or image content in application logs.
@@ -353,7 +568,7 @@ $_SESSION['identity_precheck_results'][$evidenceKind] = [
         'ocr_duration_ms' => $ocrDurationMs,
         'ocr_word_count' => count($ocrResult['words'] ?? []),
         'confident_word_count' => count($confidentWords),
-        'capture_quality_acceptable' => $qualityStatus === 'readable',
+        'capture_quality_acceptable' => $photoQualityPassed,
         'document_text_recognized' => $idTextSupported,
         'document_markers_recognized' => $documentMarkersRecognized,
         'holder_name_fields_recognized' => $holderFieldsRecognized,
@@ -363,10 +578,9 @@ $_SESSION['identity_precheck_results'][$evidenceKind] = [
         'name_source' => (string)($nameCheck['source'] ?? ''),
         'document_profile' => (string)($docTypeCheck['profile'] ?? 'unknown'),
     ],
-    'attempt_count' => $currentAttempt,
     'created_at' => time(),
     'expires_at' => time() + 3600,
-    'ocr_text' => mb_substr($ocrResult['text'] ?? '', 0, 1000)
+    'ocr_text' => (string)($ocrResult['text'] ?? '')
 ];
 
 // 12. Cleanup old staged files (> 1 hour old)
@@ -388,10 +602,15 @@ precheckJsonResponse([
     'client_seq' => $clientSeq,
     'kind' => $evidenceKind,
     'token' => $token,
+    'status' => $resultStatus,
+    'attempt_count' => $currentAttempt,
+    'max_attempts' => 3,
+    'remaining_attempts' => max(0, 3 - $currentAttempt),
+    'failed_checks' => $failedChecks,
     'quality' => [
         'status' => $qualityStatus,
         'label' => match($qualityStatus) {
-            'readable' => $documentMarkersRecognized ? 'Image clear · ID markers read' : 'Image clear · ID text uncertain',
+            'readable' => 'Photo Quality Passed',
             'retake_required' => 'Retake Required',
             default => 'Inconclusive'
         },
@@ -421,6 +640,6 @@ precheckJsonResponse([
     ],
     'can_submit' => $canSubmit,
     'manual_review_available' => $manualReviewAvailable,
-    'attempt' => $currentAttempt,
+    'recommendation' => $recommendation,
     'guidance' => $guidance
 ]);

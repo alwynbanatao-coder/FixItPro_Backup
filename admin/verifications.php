@@ -8,6 +8,9 @@ $pdo = getDB();
 $admin = getCurrentUser();
 $identitySchemaReady = workerIdentitySchemaReady($pdo);
 $precheckTableReady = $identitySchemaReady && (int)$pdo->query("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'")->fetchColumn() === 1;
+$attemptHistoryReady = $precheckTableReady && (int)$pdo->query("SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='worker_identity_prechecks'
+      AND COLUMN_NAME IN ('attempt_count','escalated_at','escalation_reason','attempt_logs_json')")->fetchColumn() === 4;
 
 $currentType = $_GET['type'] ?? 'verification';
 $allowedTypes = ['verification', 'certification', 'portfolio', 'all'];
@@ -310,7 +313,10 @@ if ($identitySchemaReady) {
 
         // The precheck migration may not be installed yet. Keep legacy review usable.
         if ($precheckTableReady) {
-            $precheckQuery = $pdo->prepare("SELECT parent.id AS parent_id, p.status, p.ocr_results
+            $attemptHistoryColumns = $attemptHistoryReady
+                ? 'p.attempt_count,p.escalated_at,p.escalation_reason,p.attempt_logs_json'
+                : 'NULL AS attempt_count,NULL AS escalated_at,NULL AS escalation_reason,NULL AS attempt_logs_json';
+            $precheckQuery = $pdo->prepare("SELECT parent.id AS parent_id, p.status, p.ocr_results, {$attemptHistoryColumns}
                 FROM worker_verifications parent JOIN worker_identity_prechecks p
                   ON p.worker_id=parent.worker_id AND p.submission_group=parent.submission_group
                 WHERE parent.id IN ($placeholders)");
@@ -454,6 +460,11 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
           $ocrImages = is_array($ocr) && isset($ocr['images']) && is_array($ocr['images']) ? $ocr['images'] : [];
           $automatedChecks = is_array($ocr) && isset($ocr['automated_checks']) && is_array($ocr['automated_checks'])
             ? $ocr['automated_checks'] : null;
+          $attemptLogs = json_decode((string)($precheck['attempt_logs_json'] ?? ''), true);
+          if (!is_array($attemptLogs)) $attemptLogs = $automatedChecks['attempt_logs'] ?? [];
+          if (!is_array($attemptLogs)) $attemptLogs = [];
+          $attemptCount = (int)($precheck['attempt_count'] ?? $automatedChecks['attempt_count'] ?? count($attemptLogs));
+          $escalationReason = (string)($precheck['escalation_reason'] ?? $automatedChecks['escalation_reason'] ?? '');
           $ocrNameHint = workerIdentityOcrNameHint($ocrImages, $automatedChecks['name'] ?? null);
           $registration = $identityRegistrationMap[(int)$item['id']] ?? [];
           $rowOutcome = $automatedChecks['recommendation'] ?? null;
@@ -655,6 +666,72 @@ require_once __DIR__ . '/../includes/admin_section_nav.php';
                   <p class="identity-section-sub">
                     OCR text assists review only. It does not verify document authenticity or identity.
                   </p>
+
+                  <?php if ($attemptLogs || $attemptCount > 0): ?>
+                    <section class="identity-attempt-history" aria-label="Automated ID attempt history">
+                      <div class="identity-attempt-history-header">
+                        <h4>Automated ID Attempts</h4>
+                        <span class="badge <?= $attemptCount >= 3 ? 'badge-warning' : 'badge-neutral' ?>"><?= $attemptCount ?>/3 attempts</span>
+                      </div>
+                      <?php if (!empty($precheck['escalated_at']) || !empty($automatedChecks['escalated_to_admin'])): ?>
+                        <div class="identity-attempt-escalation" role="status">
+                          <strong>Escalated for manual review</strong>
+                          <?php if (!empty($precheck['escalated_at'])): ?>
+                            <span><?= e(date('M j, Y g:i A', strtotime((string)$precheck['escalated_at']))) ?></span>
+                          <?php endif; ?>
+                          <?php if ($escalationReason !== ''): ?>
+                            <p><?= e($escalationReason) ?></p>
+                          <?php endif; ?>
+                        </div>
+                      <?php endif; ?>
+                      <div class="identity-attempt-history-grid">
+                        <?php foreach (array_values($attemptLogs) as $attemptIndex => $attempt): ?>
+                          <?php
+                            if (!is_array($attempt)) continue;
+                            $attemptNumber = (int)($attempt['attempt_count'] ?? ($attemptIndex + 1));
+                            $attemptStatus = empty($attempt['failed_checks']) ? 'Passed' : ($attemptNumber >= 3 ? 'Escalated' : 'Failed');
+                            $attemptImageUrl = BASE_URL . '/api/serve_document.php?type=identity_attempt&id=' . (int)$item['id'] . '&attempt=' . $attemptNumber;
+                            $attemptImageLabel = $item['worker_name'] . ' — ID attempt ' . $attemptNumber;
+                            $attemptImageUrlJs = json_encode($attemptImageUrl, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG);
+                            $attemptImageLabelJs = json_encode($attemptImageLabel, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_HEX_TAG);
+                            $attemptImageAvailable = is_string($attempt['image_path'] ?? null)
+                              && preg_match('~^assets/uploads/verifications/[a-f0-9]{32}\.(jpg|png)$~D', $attempt['image_path']);
+                            $attemptFailedLabels = [];
+                            foreach (($attempt['failed_checks'] ?? []) as $failedCheck) {
+                              $attemptFailedLabels[] = match ($failedCheck) {
+                                'government_id_type' => 'Government ID Type',
+                                'registered_name' => 'Registered Name',
+                                default => 'Other check'
+                              };
+                            }
+                            $attemptOcrText = trim((string)($attempt['ocr_text'] ?? ''));
+                          ?>
+                          <article class="identity-attempt-history-item">
+                            <div class="identity-attempt-history-item-header">
+                              <strong>Attempt <?= $attemptNumber ?></strong>
+                              <span class="badge <?= $attemptStatus === 'Passed' ? 'badge-success' : ($attemptStatus === 'Escalated' ? 'badge-info' : 'badge-warning') ?>"><?= e($attemptStatus) ?></span>
+                            </div>
+                            <?php if (!empty($attempt['timestamp'])): ?>
+                              <time datetime="<?= e((string)$attempt['timestamp']) ?>"><?= e(date('M j, Y g:i A', strtotime((string)$attempt['timestamp']))) ?></time>
+                            <?php endif; ?>
+                            <?php if ($attemptImageAvailable): ?>
+                              <button type="button" class="identity-attempt-photo" onclick="viewImage(<?= e((string)$attemptImageUrlJs) ?>, <?= e((string)$attemptImageLabelJs) ?>)" aria-label="View ID photo for attempt <?= $attemptNumber ?>">
+                                <img src="<?= e($attemptImageUrl) ?>" loading="lazy" alt="ID photo uploaded for attempt <?= $attemptNumber ?>">
+                                <span>View attempt photo</span>
+                              </button>
+                            <?php else: ?>
+                              <p class="identity-attempt-photo-missing">Attempt photo is unavailable.</p>
+                            <?php endif; ?>
+                            <p><strong>Failed:</strong> <?= $attemptFailedLabels ? e(implode(' / ', $attemptFailedLabels)) : 'None' ?></p>
+                            <details>
+                              <summary>OCR findings</summary>
+                              <pre><?= e($attemptOcrText !== '' ? $attemptOcrText : 'No OCR text was extracted.') ?></pre>
+                            </details>
+                          </article>
+                        <?php endforeach; ?>
+                      </div>
+                    </section>
+                  <?php endif; ?>
 
                   <!-- Advisory Findings Card -->
                   <div class="identity-advisory-card">

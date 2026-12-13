@@ -110,6 +110,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($selectedRole === 'worker') {
                 try {
                     if (!workerIdentitySchemaReady($pdo)) throw new DomainException('Worker identity registration is being updated. Please try again later.');
+                    if (!workerIdentityAttemptsSchemaReady($pdo)) throw new DomainException('Worker identity attempt history is being updated. Please try again later.');
                     $identityType = is_string($_POST['identity_type'] ?? null) ? $_POST['identity_type'] : '';
                     $kinds = workerIdentityKinds($identityType);
                     $mode = $_POST['capture_mode'] ?? null;
@@ -142,8 +143,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     if (($frontPrecheck['registered_name'] ?? '') !== $name) {
                         throw new DomainException('The name entered does not match the name checked on your ID. Please re-check your photo.');
                     }
-                    if (empty($frontPrecheck['can_submit'])) {
-                        throw new DomainException('Your ID photo did not pass pre-submission validation. Please review the errors or retake the photo.');
+                    if (!workerIdentityPrecheckSubmissionAllowed($frontPrecheck)) {
+                        throw new DomainException('Pass the ID checks or complete three failed checks to submit for administrator review.');
                     }
 
                     if (in_array('back', $kinds, true) || isset($_FILES['identity_back'])) {
@@ -579,6 +580,9 @@ include __DIR__ . '/includes/header.php';
                 <span class="identity-slot-badge" id="identityBadge_<?= $kind ?>">Required</span>
               </div>
               <p class="identity-slot-hint"><?= e($slotHints[$kind]) ?></p>
+              <?php if ($kind === 'front'): ?>
+              <p class="identity-attempt-policy">Manual review can be requested after 3 different photos return inconclusive results. Confirmed mismatches and severe photo-quality issues do not count; correct those issues before continuing.</p>
+              <?php endif; ?>
 
               <div class="identity-action-row">
                 <button type="button" class="btn btn-primary btn-sm identity-camera-button" data-kind="<?= $kind ?>">
@@ -594,7 +598,7 @@ include __DIR__ . '/includes/header.php';
                 <div class="identity-preview-meta">
                   <span class="identity-preview-status"><?= svgIcon('checkmark', 14) ?> Photo captured</span>
                   <button type="button" class="btn btn-ghost btn-sm identity-retake" data-kind="<?= $kind ?>">
-                    <?= svgIcon('x-mark', 14) ?> Retake Photo
+                    <?= svgIcon('x-mark', 14) ?> <span class="identity-retake-label">Retake Photo</span>
                   </button>
                 </div>
               </div>
@@ -629,8 +633,10 @@ include __DIR__ . '/includes/header.php';
                   </div>
                 </div>
                 <div class="precheck-message" id="precheckMsg_<?= $kind ?>" role="status"></div>
+                <div class="precheck-state-notice" id="precheckStateNotice_<?= $kind ?>" role="status" aria-live="polite" hidden></div>
+                <p class="precheck-attempt-count" id="precheckAttemptCount_<?= $kind ?>" role="status" aria-live="polite">Only new photos that pass the quality check use one of your 3 attempts.</p>
                 <div class="precheck-manual-review-prompt" id="precheckManualReview_<?= $kind ?>" hidden>
-                  <strong>Manual Review Eligible:</strong> 3 automated screening attempts were inconclusive. You may submit this photo for manual administrator assessment.
+                  <strong>Manual Review Available:</strong> Three passing-quality ID checks did not match. Submit the complete ID and selfie set to create an administrator review request.
                 </div>
                 <div class="precheck-name-mismatch-prompt" id="precheckNameMismatch_<?= $kind ?>" hidden style="margin-top:0.5rem;padding:0.6rem 0.75rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:0.8125rem;">
                   <?= svgIcon('info', 14) ?> <span>Ensure your first and last name entered above match the official full name on your ID.</span>
