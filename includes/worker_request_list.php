@@ -85,6 +85,11 @@
         </div>
         <button type="button" onclick="declineBooking(<?= $b['id'] ?>, '<?= csrf() ?>', '<?= addslashes(e($b['customer_name'])) ?>')" class="btn btn-outline-danger btn-booking-decline btn-sm"><?= svgIcon('x-mark', 16, 'icon-sm') ?> Decline</button>
       </div>
+      <?php
+        $scheduleBooking = $b;
+        $bookingSchedule = $scheduleDataById[(int)$b['id']] ?? ['total_days'=>(int)($b['total_days'] ?? 0), 'total_minutes'=>(int)($b['total_minutes'] ?? 0), 'sessions'=>[]];
+        include __DIR__ . '/partials/multiday_schedule.php';
+      ?>
     </div>
     <?php endforeach; ?>
   </div>

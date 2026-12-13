@@ -8,6 +8,7 @@ require_once __DIR__ . '/../includes/audit.php';
 require_once __DIR__ . '/../includes/classes/BookingService.php';
 require_once __DIR__ . '/../includes/classes/BookingStateMachine.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteTravelService.php';
+require_once __DIR__ . '/../includes/classes/MultiDayBookingSessionService.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteAccountabilityService.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
@@ -30,7 +31,7 @@ $csrfToken = $_POST['csrf_token'] ?? '';
 if (!isValidCsrfToken($csrfToken)) {
     http_response_code(403); die('Invalid CSRF token.');
 }
-foreach (['action','reason','time','gps_failure_details','resolution_reason','redirect_to','delay_choice','ack_kind'] as $field) {
+foreach (['action','reason','time','gps_failure_details','resolution_reason','redirect_to','delay_choice','ack_kind','worker_notes'] as $field) {
     if (isset($_POST[$field]) && !is_string($_POST[$field])) {
         http_response_code(400); die('Invalid booking request fields.');
     }
@@ -47,7 +48,7 @@ $currentUser = getCurrentUser();
 $userId = (int)$currentUser['id'];
 $role = (string)$currentUser['role'];
 
-if ($role === ROLE_WORKER && (empty($currentUser['email_verified_at']) || !$currentUser['is_verified']) && in_array($action, ['accept','decline','request_travel_readiness','start_travel','report_travel_eta','confirm_worker_arrival','mark_arrived','request_manual_arrival','start','complete','reschedule','accept_reschedule','reject_reschedule'], true)) {
+if ($role === ROLE_WORKER && (empty($currentUser['email_verified_at']) || !$currentUser['is_verified']) && in_array($action, ['accept','decline','request_travel_readiness','start_travel','report_travel_eta','confirm_worker_arrival','mark_arrived','request_manual_arrival','start','complete','start_session','complete_session','reschedule','accept_reschedule','reject_reschedule'], true)) {
     flash('error', 'Your account must be email-verified and approved before managing bookings.');
     redirect('/worker/dashboard.php');
 }
@@ -72,7 +73,7 @@ $caseActions = ['request_cancellation','request_early_termination','agree_cancel
     'dispute_cancellation','withdraw_cancellation','cancellation_statement'];
 $allowedActions = match($role) {
     ROLE_CUSTOMER => array_merge(['cancel','confirm_travel_readiness','withdraw_travel_readiness','emergency_withdraw','choose_delay_remedy','confirm_customer_arrival','acknowledge_customer_safety','confirm_completion','dispute_completion','report_no_show','report_false_arrival','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','reschedule','accept_reschedule','reject_reschedule','approve_manual_arrival','reject_manual_arrival'], $caseActions),
-    ROLE_WORKER   => array_merge(['accept','decline','cancel','request_travel_readiness','withdraw_travel_readiness','emergency_withdraw','report_travel_eta','confirm_worker_arrival','acknowledge_worker_safety','submit_completion_report','report_no_show','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','start_travel','mark_arrived','request_manual_arrival','start','complete','reschedule','accept_reschedule','reject_reschedule'], $caseActions),
+    ROLE_WORKER   => array_merge(['accept','decline','cancel','request_travel_readiness','withdraw_travel_readiness','emergency_withdraw','report_travel_eta','confirm_worker_arrival','acknowledge_worker_safety','submit_completion_report','report_no_show','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','start_travel','mark_arrived','request_manual_arrival','start','complete','start_session','complete_session','reschedule','accept_reschedule','reject_reschedule'], $caseActions),
     ROLE_ADMIN    => ['cancel','complete','resolve_cancellation','emergency_withdraw','resolve_completion_dispute'],
     default       => [],
 };
@@ -82,6 +83,11 @@ $usesLegacyStateMachine = $action !== 'reject'
     && ($booking['booking_model'] ?? 'legacy_hourly') !== 'specific_quote';
 if (!$usesLegacyStateMachine && !in_array($action, $allowedActions, true)) {
     flash('error','Action not permitted.'); redirectToDashboard();
+}
+if (in_array($action, ['start_session', 'complete_session'], true)
+    && ($booking['booking_model'] ?? 'legacy_hourly') !== 'specific_quote') {
+    flash('error', 'Daily session actions are only available for multi-day quotation bookings.');
+    redirectToDashboard();
 }
 
 // Guard: worker must own booking, customer must own booking
@@ -109,7 +115,7 @@ if ($action === 'escalate_pending_ack' && ($booking['booking_model'] ?? 'legacy_
 }
 
 if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
-    $phase4aActions = ['request_travel_readiness','confirm_travel_readiness','withdraw_travel_readiness','start_travel','cancel','emergency_withdraw','report_travel_eta','choose_delay_remedy','confirm_worker_arrival','confirm_customer_arrival','acknowledge_customer_safety','acknowledge_worker_safety','start','submit_completion_report','confirm_completion','dispute_completion','resolve_completion_dispute','report_no_show','report_false_arrival','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','reschedule','accept_reschedule','reject_reschedule','request_cancellation','request_early_termination','agree_cancellation','dispute_cancellation','withdraw_cancellation','cancellation_statement','resolve_cancellation'];
+    $phase4aActions = ['request_travel_readiness','confirm_travel_readiness','withdraw_travel_readiness','start_travel','cancel','emergency_withdraw','report_travel_eta','choose_delay_remedy','confirm_worker_arrival','confirm_customer_arrival','acknowledge_customer_safety','acknowledge_worker_safety','start','start_session','complete_session','submit_completion_report','confirm_completion','dispute_completion','resolve_completion_dispute','report_no_show','report_false_arrival','dispute_incident','propose_settlement','approve_settlement','reject_settlement','dispute_settlement','submit_specific_review','escalate_pending_ack','reschedule','accept_reschedule','reject_reschedule','request_cancellation','request_early_termination','agree_cancellation','dispute_cancellation','withdraw_cancellation','cancellation_statement','resolve_cancellation'];
     if (!in_array($action, $phase4aActions, true)) {
         flash('error', 'Specific-service quotation bookings cannot use legacy booking lifecycle actions.');
         if (BookingPricing::specificQuoteEnabled($pdo)) {
@@ -185,6 +191,22 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
             case 'start':
                 $travelSvc->startWork($bookingId);
                 flash('success', 'Work started on the agreed quotation services.');
+                break;
+            case 'start_session':
+                $sessionNumber = filter_var($_POST['session_number'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 7]]);
+                if ($sessionNumber === false) {
+                    throw new InvalidArgumentException('Choose a valid daily session.');
+                }
+                (new MultiDayBookingSessionService($pdo, $userId, $role))->startSession((int)$bookingId, (int)$sessionNumber);
+                flash('success', 'Day ' . (int)$sessionNumber . ' session started.');
+                break;
+            case 'complete_session':
+                $sessionNumber = filter_var($_POST['session_number'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 7]]);
+                if ($sessionNumber === false || (isset($_POST['worker_notes']) && !is_string($_POST['worker_notes']))) {
+                    throw new InvalidArgumentException('Provide a valid daily session and completion note.');
+                }
+                (new MultiDayBookingSessionService($pdo, $userId, $role))->completeSession((int)$bookingId, (int)$sessionNumber, (string)($_POST['worker_notes'] ?? ''));
+                flash('success', 'Day ' . (int)$sessionNumber . ' session completed.');
                 break;
             case 'submit_completion_report':
                 $rawOutcomes = is_array($_POST['service_outcomes'] ?? null) ? $_POST['service_outcomes'] : [];

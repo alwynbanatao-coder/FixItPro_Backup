@@ -163,6 +163,11 @@ function appendWorkerPolicyAgreement(form, agreement) {
       modalNotes: booking.notes || '' };
     for (const [id, text] of Object.entries(fields)) { const element = document.getElementById(id); if (element) element.textContent = text || ''; }
     const notesRow = document.getElementById('modalNotesRow'); if (notesRow) notesRow.style.display = booking.notes ? 'flex' : 'none';
+    const scheduleRow = document.getElementById('modalScheduleRow');
+    const scheduleBreakdown = document.getElementById('modalScheduleBreakdown');
+    const scheduleHtml = typeof booking.schedule_breakdown_html === 'string' ? booking.schedule_breakdown_html : '';
+    if (scheduleBreakdown) scheduleBreakdown.innerHTML = scheduleHtml;
+    if (scheduleRow) scheduleRow.hidden = scheduleHtml === '';
     const opening = modal && !modal.classList.contains('active');
     if (opening) dispatchReturnFocus = document.activeElement === document.body ? list : document.activeElement;
     if (comparison) comparison.hidden = true;

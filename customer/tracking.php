@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/booking_schedule.php';
 require_once __DIR__ . '/../includes/booking_lifecycle_stepper.php';
 requireLogin(ROLE_CUSTOMER);
 require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
@@ -40,6 +41,7 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$bookingId, $user['id']]);
 $booking = $stmt->fetch();
+$bookingScheduleDataById = $booking ? fetchBookingSessionSchedules($pdo, [(int)$booking['id']]) : [];
 $displayStatus = (string)($booking['status'] ?? '');
 if ($displayStatus === 'cancelled' && !empty($booking['sla_expired'])) $displayStatus = 'expired';
 $displayStatusLabel = ucwords(str_replace('_', ' ', $displayStatus));
@@ -152,6 +154,7 @@ include __DIR__ . '/../includes/header.php';
   <a href="<?= e($rebookingUrl) ?>" class="btn btn-primary btn-sm">Rebook these services</a>
   <?php endif; ?>
 </div>
+<?php if ($booking): $scheduleBooking=$booking;$bookingSchedule=$bookingScheduleDataById[(int)$booking['id']]??['total_days'=>(int)($booking['total_days']??0),'total_minutes'=>(int)($booking['total_minutes']??0),'sessions'=>[]];include __DIR__ . '/../includes/partials/multiday_schedule.php'; endif; ?>
 
 <?php if ($manualArrivalRequest): ?>
 <div class="card" style="margin:0 auto 1rem;max-width:900px;padding:1rem">
@@ -570,7 +573,7 @@ include __DIR__ . '/../includes/header.php';
     </details>
   <?php elseif (($booking['status'] ?? '') === 'completed'): ?>
     <div class="alert alert-success" role="status" style="margin-bottom:1rem;">
-      Mutual job completion confirmed.
+      <?= (int)($booking['total_days'] ?? 0) > 1 ? 'All scheduled work sessions are complete.' : 'Mutual job completion confirmed.' ?>
     </div>
   <?php elseif (($booking['status'] ?? '') === 'quotation_pending'): ?>
     <p style="color:var(--text-secondary);margin-bottom:1.25rem;">

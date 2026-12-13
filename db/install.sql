@@ -1081,6 +1081,10 @@ CREATE TABLE booking_quotations (
  proposed_scheduled_at DATETIME NOT NULL,
  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
  expires_at DATETIME NOT NULL,
+ multi_day_material_staging ENUM('none','day1_upfront','phased') NULL,
+ multi_day_material_note TEXT NULL,
+ multi_day_milestones_json TEXT NULL,
+ multi_day_storage_note TEXT NULL,
  decided_at DATETIME NULL,
  accepted_at DATETIME NULL,
  accepted_by INT(11) NULL,
@@ -1120,6 +1124,8 @@ BEGIN
   OR NOT(NEW.worker_id<=>OLD.worker_id) OR NOT(NEW.booking_model<=>OLD.booking_model) OR NOT(NEW.version<=>OLD.version)
   OR NOT(NEW.total_amount<=>OLD.total_amount) OR NOT(NEW.currency<=>OLD.currency) OR NOT(NEW.estimated_duration_minutes<=>OLD.estimated_duration_minutes)
   OR NOT(NEW.proposed_scheduled_at<=>OLD.proposed_scheduled_at) OR NOT(NEW.created_at<=>OLD.created_at) OR NOT(NEW.expires_at<=>OLD.expires_at)
+  OR NOT(NEW.multi_day_material_staging<=>OLD.multi_day_material_staging) OR NOT(NEW.multi_day_material_note<=>OLD.multi_day_material_note)
+  OR NOT(NEW.multi_day_milestones_json<=>OLD.multi_day_milestones_json) OR NOT(NEW.multi_day_storage_note<=>OLD.multi_day_storage_note)
   OR NEW.status='draft') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Published quotation payload is immutable; create a new version.'; END IF;
  IF OLD.accepted_at IS NOT NULL AND (NOT(NEW.accepted_at<=>OLD.accepted_at) OR NOT(NEW.accepted_by<=>OLD.accepted_by) OR NEW.status NOT IN ('accepted','superseded'))
  THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Historical quotation acceptance must be preserved.'; END IF;

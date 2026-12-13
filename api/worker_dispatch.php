@@ -11,13 +11,15 @@ if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
     jsonResponse(['success'=>false, 'error'=>'Use GET to refresh requests.'], 405);
 }
 try {
-    $pendingBookings = getWorkerPendingRequests(getDB(), (int)getCurrentUser()['id']);
+    $pdo = getDB();
+    $pendingBookings = getWorkerPendingRequests($pdo, (int)getCurrentUser()['id']);
+    $scheduleDataById = fetchBookingSessionSchedules($pdo, array_column($pendingBookings, 'id'));
     $now = time();
-    $requests = array_map(static fn(array $b): array => dispatchRequestData($b, $now), $pendingBookings);
+    $requests = array_map(static fn(array $b): array => dispatchRequestData($b, $now, $scheduleDataById[(int)$b['id']] ?? []), $pendingBookings);
     jsonResponse([
         'success'=>true, 'has_pending'=>count($requests)>0,
         'booking'=>$requests[0] ?? null, 'requests'=>$requests,
-        'requests_html'=>renderWorkerRequestList($pendingBookings),
+        'requests_html'=>renderWorkerRequestList($pendingBookings, $scheduleDataById),
         'server_time'=>date(DATE_ATOM), 'server_time_ms'=>(int)floor(microtime(true)*1000),
         'timezone'=>'Asia/Manila',
     ]);

@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/BookingPricing.php';
+require_once __DIR__ . '/../booking_schedule.php';
 require_once __DIR__ . '/../numeric_validation.php';
 
 /** Phase 5C: Dual-blind two-way ratings and reviews for specific-quote bookings. */
@@ -43,11 +44,32 @@ final class SpecificQuoteReviewService {
         if ($bookingId <= 0 || !self::schemaReady($p)) {
             return ['eligible' => false, 'deadline_at' => null, 'reason' => 'Reviews are unavailable.'];
         }
-        $q = $p->prepare('SELECT id, customer_id, worker_id, status, booking_model, updated_at FROM bookings WHERE id = ?');
+        $scheduleSchema = bookingScheduleSchema($p);
+        $totalDaysSql = isset($scheduleSchema['bookings']['total_days']) ? 'total_days' : '1 AS total_days';
+        $q = $p->prepare('SELECT id, customer_id, worker_id, status, booking_model, updated_at, completed_at, ' . $totalDaysSql . ' FROM bookings WHERE id = ?');
         $q->execute([$bookingId]);
         $b = $q->fetch(PDO::FETCH_ASSOC);
         if (!$b || ($b['booking_model'] ?? 'legacy_hourly') !== 'specific_quote') {
             return ['eligible' => false, 'deadline_at' => null, 'reason' => 'Not a specific-quote booking.'];
+        }
+        $svcStmt = $p->prepare("SELECT COUNT(*) FROM booking_requested_services WHERE booking_id = ? AND progress_status = 'completed'");
+        $svcStmt->execute([$bookingId]);
+        $completedSvcs = (int)$svcStmt->fetchColumn();
+        if ((int)$b['total_days'] > 1
+            && ($b['status'] ?? '') === 'completed'
+            && !empty($b['completed_at'])
+            && $completedSvcs > 0
+            && isset($scheduleSchema['booking_work_sessions']['booking_id'], $scheduleSchema['booking_work_sessions']['status'])) {
+            $sessionCounts = $p->prepare("SELECT COUNT(*) AS total_sessions,
+                    SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed_sessions
+                FROM booking_work_sessions WHERE booking_id=?");
+            $sessionCounts->execute([$bookingId]);
+            $counts = $sessionCounts->fetch(PDO::FETCH_ASSOC) ?: [];
+            if ((int)($counts['total_sessions'] ?? 0) === (int)$b['total_days']
+                && (int)($counts['completed_sessions'] ?? 0) === (int)$b['total_days']) {
+                $deadlineAt = date('Y-m-d H:i:s', strtotime((string)$b['completed_at'] . ' +7 days'));
+                return ['eligible' => true, 'deadline_at' => $deadlineAt, 'reason' => ''];
+            }
         }
         $aq = $p->prepare('SELECT work_started_at, completion_status, worker_completion_submitted_at, customer_completion_confirmed_at FROM booking_travel_authorizations WHERE booking_id = ? ORDER BY id DESC LIMIT 1');
         $aq->execute([$bookingId]);
@@ -55,10 +77,6 @@ final class SpecificQuoteReviewService {
         if (!$auth || empty($auth['work_started_at'])) {
             return ['eligible' => false, 'deadline_at' => null, 'reason' => 'Reviews require actual service work to have started.'];
         }
-        $svcStmt = $p->prepare("SELECT COUNT(*) FROM booking_requested_services WHERE booking_id = ? AND progress_status = 'completed'");
-        $svcStmt->execute([$bookingId]);
-        $completedSvcs = (int)$svcStmt->fetchColumn();
-
         $compStatus = (string)($auth['completion_status'] ?? 'none');
         if ($completedSvcs <= 0) {
             return ['eligible' => false, 'deadline_at' => null, 'reason' => 'Reviews require actual service work to have been completed.'];

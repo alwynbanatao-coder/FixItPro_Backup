@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/booking_schedule.php';
 require_once __DIR__ . '/../includes/booking_lifecycle_stepper.php';
 require_once __DIR__ . '/../includes/classes/TravelEligibility.php';
 require_once __DIR__ . '/../includes/classes/ArrivalPolicy.php';
@@ -47,8 +48,20 @@ $stmt = $pdo->prepare("
     LEFT JOIN booking_quotations q ON q.id = b.accepted_quotation_id
     JOIN users u ON b.customer_id = u.id
     WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','in_progress','reschedule_requested')
-      AND b.scheduled_at >= CURDATE() AND b.scheduled_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY)
-    ORDER BY b.scheduled_at ASC
+      AND (
+        (COALESCE(b.total_days,1)<=1 AND b.scheduled_at >= CURDATE() AND b.scheduled_at < DATE_ADD(CURDATE(), INTERVAL 1 DAY))
+        OR (b.total_days>1 AND EXISTS (
+          SELECT 1 FROM booking_work_sessions today_session
+          WHERE today_session.booking_id=b.id AND today_session.work_date=CURDATE()
+            AND today_session.status<>'cancelled'
+        ))
+      )
+    ORDER BY CASE WHEN b.total_days>1 THEN (
+      SELECT MIN(CONCAT(today_order.work_date,' ',today_order.start_time))
+      FROM booking_work_sessions today_order
+      WHERE today_order.booking_id=b.id AND today_order.work_date=CURDATE()
+        AND today_order.status<>'cancelled'
+    ) ELSE b.scheduled_at END ASC, b.scheduled_at ASC
 ");
 $stmt->execute([$user['id']]);
 $todayBookings = $stmt->fetchAll();
@@ -63,8 +76,22 @@ $stmt = $pdo->prepare("
     LEFT JOIN booking_quotations q ON q.id = b.accepted_quotation_id
     JOIN users u ON b.customer_id = u.id
     WHERE b.worker_id = ? AND b.status IN ('accepted','arrived','reschedule_requested')
-      AND b.scheduled_at >= DATE_ADD(CURDATE(), INTERVAL 1 DAY)
-    ORDER BY b.scheduled_at ASC LIMIT 8
+      AND (
+        (COALESCE(b.total_days,1)<=1 AND b.scheduled_at >= DATE_ADD(CURDATE(), INTERVAL 1 DAY))
+        OR (b.total_days>1 AND EXISTS (
+          SELECT 1 FROM booking_work_sessions future_session
+          WHERE future_session.booking_id=b.id
+            AND future_session.work_date >= DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+            AND future_session.status<>'cancelled'
+        ))
+      )
+    ORDER BY CASE WHEN b.total_days>1 THEN (
+      SELECT MIN(CONCAT(future_order.work_date,' ',future_order.start_time))
+      FROM booking_work_sessions future_order
+      WHERE future_order.booking_id=b.id
+        AND future_order.work_date>=DATE_ADD(CURDATE(), INTERVAL 1 DAY)
+        AND future_order.status<>'cancelled'
+    ) ELSE b.scheduled_at END ASC, b.scheduled_at ASC LIMIT 8
 ");
 $stmt->execute([$user['id']]);
 $upcomingBookings = $stmt->fetchAll();
@@ -107,6 +134,44 @@ if (!$activeJob && $selectedBookingId > 0) {
         $selectedJobPayment = PaymentAcknowledgmentService::getForBooking($pdo, (int)$selectedJobUpdate['id']);
     }
 }
+$workerScheduleBookingIds = array_merge(
+    array_column($pendingBookings, 'id'),
+    array_column($todayBookings, 'id'),
+    array_column($upcomingBookings, 'id'),
+    $activeJob ? [(int)$activeJob['id']] : [],
+    $selectedJobUpdate ? [(int)$selectedJobUpdate['id']] : []
+);
+$workerScheduleDataById = fetchBookingSessionSchedules($pdo, $workerScheduleBookingIds);
+$projectWorkerAgenda = static function (array $bookings, string $window) use ($workerScheduleDataById): array {
+    $today = new DateTimeImmutable('today', new DateTimeZone('Asia/Manila'));
+    $items = [];
+    foreach ($bookings as $booking) {
+        $bookingId = (int)$booking['id'];
+        $schedule = $workerScheduleDataById[$bookingId] ?? [];
+        $sessions = is_array($schedule['sessions'] ?? null) ? $schedule['sessions'] : [];
+        $days = max((int)($booking['total_days'] ?? 0), count($sessions));
+        if ($days > 1) {
+            foreach ($sessions as $session) {
+                if (($session['status'] ?? '') === 'cancelled') continue;
+                $workDate = substr((string)($session['work_date'] ?? ''), 0, 10);
+                $date = DateTimeImmutable::createFromFormat('!Y-m-d', $workDate, new DateTimeZone('Asia/Manila'));
+                if (!$date || ($window === 'today' && $date->format('Y-m-d') !== $today->format('Y-m-d'))
+                    || ($window === 'upcoming' && $date <= $today)) continue;
+                $item = $booking;
+                $item['agenda_session'] = $session;
+                $item['scheduled_at'] = $workDate . ' ' . (string)($session['start_time'] ?? '00:00:00');
+                $items[] = $item;
+            }
+            continue;
+        }
+        $booking['agenda_session'] = null;
+        $items[] = $booking;
+    }
+    usort($items, static fn(array $left, array $right): int => strcmp((string)$left['scheduled_at'], (string)$right['scheduled_at']));
+    return $items;
+};
+$todayAgendaItems = $projectWorkerAgenda($todayBookings, 'today');
+$upcomingAgendaItems = $projectWorkerAgenda($upcomingBookings, 'upcoming');
 $activeCancellation = $activeJob ? BookingCancellation::activeCase($pdo, $activeJob) : null;
 $arrivalRequest = null;
 if ($activeJob) {
@@ -328,6 +393,7 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 #dispatchComparisonSlot .booking-header { align-items:flex-start; gap:.75rem; }
 #dispatchComparisonSlot .booking-header > div { min-width:0; flex:1 1 auto; }
 #dispatchComparisonSlot .booking-meta { margin-top:.35rem; }
+#dispatchComparisonSlot .booking-card .booking-schedule-breakdown { grid-column:1 / -1; }
 #incomingJobModal [hidden] { display:none !important; }
 @media (min-width:900px) { #dispatchComparisonSlot .booking-card { grid-template-columns:minmax(0,1fr) 260px; grid-template-rows:auto 1fr; grid-template-areas:"details actions" "deadline actions"; column-gap:1.5rem; align-items:start; } }
 @media (max-width:768px) { .booking-offer-card .booking-meta-row { grid-template-columns:minmax(0,1fr); } #dispatchComparisonSlot .booking-header { flex-direction:column; } #dispatchComparisonSlot .booking-header > div { width:100%; } }
@@ -391,6 +457,9 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
           <span class="dispatch-detail-lbl">Customer Notes</span>
           <span class="dispatch-detail-val" id="modalNotes" style="font-size:0.85rem;color:var(--text-secondary);font-weight:400;"></span>
         </div>
+        <div class="dispatch-detail-item full-width" id="modalScheduleRow" hidden>
+          <div id="modalScheduleBreakdown"></div>
+        </div>
       </div>
     </div>
 
@@ -414,6 +483,7 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 <?php if ($selectedJobUpdate && in_array($selectedJobUpdate['status'], ['reschedule_requested', 'completed'], true)): ?>
 <section class="card mb-3" aria-labelledby="selected-job-update">
   <h2 id="selected-job-update">Booking #<?= (int)$selectedJobUpdate['id'] ?> · <?= $selectedJobUpdate['status'] === 'completed' ? 'Work complete' : 'Waiting for customer response' ?></h2>
+  <?php $scheduleBooking=$selectedJobUpdate;$bookingSchedule=$workerScheduleDataById[(int)$selectedJobUpdate['id']]??['total_days'=>(int)($selectedJobUpdate['total_days']??0),'total_minutes'=>(int)($selectedJobUpdate['total_minutes']??0),'sessions'=>[]];include __DIR__.'/../includes/partials/multiday_schedule.php'; ?>
   <?php if ($selectedJobUpdate['status'] === 'reschedule_requested'): ?>
     <p>Original time: <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['scheduled_at']))) ?>.
     Proposed time: <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['proposed_time']))) ?> (Philippine time).</p>
@@ -572,6 +642,50 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
       </div>
     </div>
   </div>
+  <?php if ($activeJob): $scheduleBooking=$activeJob;$bookingSchedule=$workerScheduleDataById[(int)$activeJob['id']]??['total_days'=>(int)($activeJob['total_days']??0),'total_minutes'=>(int)($activeJob['total_minutes']??0),'sessions'=>[]];include __DIR__.'/../includes/partials/multiday_schedule.php'; endif; ?>
+  <?php
+  $activeScheduleForControls=$activeJob?$workerScheduleDataById[(int)$activeJob['id']]??[]:[];
+  $nextSessionControl=null;
+  if($activeJob&&(int)($activeJob['total_days']??0)>1){
+    $priorSessionsComplete=true;
+    foreach(($activeScheduleForControls['sessions']??[]) as $sessionForControl){
+      $sessionState=(string)($sessionForControl['status']??'');
+      if($sessionState==='completed')continue;
+      if($priorSessionsComplete&&in_array($sessionState,['accepted','in_progress'],true)){
+        $nextSessionControl=$sessionForControl;
+      }
+      break;
+    }
+  }
+  ?>
+  <?php if($nextSessionControl): ?>
+    <?php $nextSessionNumber=(int)$nextSessionControl['session_number'];$nextSessionState=(string)$nextSessionControl['status']; ?>
+    <section class="multiday-session-action" aria-labelledby="next-multiday-session">
+      <h3 id="next-multiday-session">Next eligible session · Day <?= $nextSessionNumber ?></h3>
+      <?php if($nextSessionState==='accepted'): ?>
+      <form method="post" action="<?= e(BASE_URL) ?>/api/booking.php">
+        <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>">
+        <input type="hidden" name="action" value="start_session">
+        <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+        <input type="hidden" name="session_number" value="<?= $nextSessionNumber ?>">
+        <input type="hidden" name="redirect_to" value="<?= e('/worker/dashboard.php?booking_id='.(int)$activeJob['id'].'#activeJobHandoffSection') ?>">
+        <button type="submit" class="btn btn-primary">Start Day <?= $nextSessionNumber ?> Session</button>
+      </form>
+      <?php else: ?>
+      <form method="post" action="<?= e(BASE_URL) ?>/api/booking.php">
+        <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>">
+        <input type="hidden" name="action" value="complete_session">
+        <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>">
+        <input type="hidden" name="session_number" value="<?= $nextSessionNumber ?>">
+        <input type="hidden" name="redirect_to" value="<?= e('/worker/dashboard.php?booking_id='.(int)$activeJob['id'].'#activeJobHandoffSection') ?>">
+        <label for="multiday-session-notes">Session notes (optional)</label>
+        <textarea id="multiday-session-notes" class="form-control" name="worker_notes" rows="3" maxlength="1000"></textarea>
+        <button type="submit" class="btn btn-primary">Complete Day <?= $nextSessionNumber ?> Session</button>
+      </form>
+      <?php endif; ?>
+      <p class="multiday-session-lock-note">Future sessions remain locked until all previous days are completed.</p>
+    </section>
+  <?php endif; ?>
 
   <div class="active-job-gps-row">
     <p id="workerGpsStatus" role="status" class="active-job-gps-text"></p>
@@ -1274,7 +1388,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
     </div>
   </section>
   <?php endif; ?>
-  <div id="workerRequestList" tabindex="-1"><?= renderWorkerRequestList($pendingBookings) ?></div>
+  <div id="workerRequestList" tabindex="-1"><?= renderWorkerRequestList($pendingBookings, $workerScheduleDataById) ?></div>
 </div>
 <?php if (!$onboarding['ready']) include __DIR__.'/../includes/worker_setup_panel.php'; ?>
 <!-- KPI Cards -->
@@ -1326,23 +1440,40 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
     <h2 id="schedule-title">Schedule</h2>
     <a href="<?= BASE_URL ?>/worker/calendar.php" class="btn btn-ghost btn-sm">Open schedule</a>
   </div>
-  <?php if (!$todayBookings && !$upcomingBookings): ?>
+  <?php if (!$todayAgendaItems && !$upcomingAgendaItems): ?>
   <p style="margin:0;color:var(--text-muted)">No confirmed appointments scheduled yet.</p>
   <?php else: ?>
-  <?php if ($todayBookings): ?>
+  <?php if ($todayAgendaItems): ?>
   <div class="flex-between mb-2">
-    <h3 id="today-title">Today <span class="badge badge-neutral"><?= count($todayBookings) ?></span></h3>
+    <h3 id="today-title">Today <span class="badge badge-neutral"><?= count($todayAgendaItems) ?></span></h3>
   </div>
   <div class="worker-job-list">
-    <?php foreach ($todayBookings as $appointment): ?>
+    <?php foreach ($todayAgendaItems as $appointment):
+      $agendaSession=$appointment['agenda_session']??null;
+      $agendaStatus=(string)($agendaSession['status']??$appointment['status']);
+      if($agendaStatus==='pending'&&$appointment['status']==='quotation_pending')$agendaStatus='quotation_pending';
+      $agendaStatusLabel=match($agendaStatus){'quotation_pending'=>'Quotation Pending','accepted','arrived'=>'Accepted','in_progress'=>'In Progress','completed'=>'Completed','cancelled'=>'Cancelled',default=>'Pending'};
+      $agendaSchedule=$workerScheduleDataById[(int)$appointment['id']]??['total_days'=>(int)($appointment['total_days']??0),'total_minutes'=>(int)($appointment['total_minutes']??0),'sessions'=>[]];
+      $agendaCompletedDays=count(array_filter($agendaSchedule['sessions']??[],static fn(array $session):bool=>($session['status']??'')==='completed'));
+    ?>
     <div class="worker-job-item">
       <div>
-        <div class="worker-job-time-service"><span class="worker-job-time"><?= date('g:i A', strtotime($appointment['scheduled_at'])) ?></span><span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($appointment['cat_name']) ?></span></div>
+        <div class="worker-job-time-service">
+          <?php if($agendaSession): ?>
+            <?php $agendaEndTime=$appointment['agenda_session']['end_time']??$appointment['scheduled_at']; ?>
+            <span class="worker-job-time"><?= e(date('D, M j · g:i A',strtotime($appointment['scheduled_at']))) ?> – <?= e(date('g:i A',strtotime((string)$agendaSession['work_date'].' '.$agendaEndTime))) ?></span>
+            <span class="booking-schedule-progress">Day <?= (int)$agendaSession['session_number'] ?> of <?= (int)$agendaSchedule['total_days'] ?></span>
+          <?php else: ?>
+            <span class="worker-job-time"><?= date('g:i A', strtotime($appointment['scheduled_at'])) ?></span>
+          <?php endif; ?>
+          <span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($appointment['cat_name']) ?></span>
+        </div>
         <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($appointment['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($appointment['address']) ?></span></div>
+        <?php if($agendaSession): ?><span class="booking-schedule-progress">Completed <?= $agendaCompletedDays ?> of <?= (int)$agendaSchedule['total_days'] ?> Days</span><?php endif; ?>
         <?php if (!empty($appointment['customer_phone'])): ?><a href="tel:<?= e($appointment['customer_phone']) ?>" class="worker-job-phone" style="font-variant-numeric:tabular-nums;" title="Call <?= e($appointment['customer_phone']) ?>"><span><?= e($appointment['customer_phone']) ?></span></a><?php endif; ?>
       </div>
       <div class="worker-job-actions">
-        <span data-status="<?= e($appointment['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $appointment['status']))) ?></span>
+        <span data-status="<?= e($agendaStatus) ?>"><?= e($agendaStatusLabel) ?></span>
         <?php if (($appointment['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
           <?php if (BookingPricing::specificQuoteEnabled($pdo) || !empty($appointment['has_quotations']) || $appointment['accepted_quotation_id'] !== null): ?>
             <a href="<?= BASE_URL ?>/quotation_requests.php?id=<?= (int)$appointment['id'] ?>" class="btn btn-primary btn-sm"><?= BookingPricing::specificQuoteEnabled($pdo) ? 'Manage quotation' : 'View quotation' ?></a>
@@ -1358,22 +1489,40 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
         <?php endif; ?>
       </div>
     </div>
+    <?php if(!$agendaSession): $scheduleBooking=$appointment;$bookingSchedule=$agendaSchedule;include __DIR__.'/../includes/partials/multiday_schedule.php'; endif; ?>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>
-  <?php if ($upcomingBookings): ?>
+  <?php if ($upcomingAgendaItems): ?>
   <div class="flex-between mb-2">
-    <h3 id="upcoming-title">Upcoming <span class="badge badge-neutral"><?= count($upcomingBookings) ?></span></h3>
+    <h3 id="upcoming-title">Upcoming <span class="badge badge-neutral"><?= count($upcomingAgendaItems) ?></span></h3>
   </div>
   <div class="worker-job-list">
-    <?php foreach ($upcomingBookings as $job): ?>
-    <div id="booking-<?= (int)$job['id'] ?>" class="worker-job-item">
+    <?php foreach ($upcomingAgendaItems as $job):
+      $agendaSession=$job['agenda_session']??null;
+      $agendaStatus=(string)($agendaSession['status']??$job['status']);
+      if($agendaStatus==='pending'&&$job['status']==='quotation_pending')$agendaStatus='quotation_pending';
+      $agendaStatusLabel=match($agendaStatus){'quotation_pending'=>'Quotation Pending','accepted','arrived'=>'Accepted','in_progress'=>'In Progress','completed'=>'Completed','cancelled'=>'Cancelled',default=>'Pending'};
+      $agendaSchedule=$workerScheduleDataById[(int)$job['id']]??['total_days'=>(int)($job['total_days']??0),'total_minutes'=>(int)($job['total_minutes']??0),'sessions'=>[]];
+      $agendaCompletedDays=count(array_filter($agendaSchedule['sessions']??[],static fn(array $session):bool=>($session['status']??'')==='completed'));
+    ?>
+    <div id="booking-<?= (int)$job['id'] ?><?= $agendaSession?'-day-'.(int)$agendaSession['session_number']:'' ?>" class="worker-job-item">
       <div>
-        <div class="worker-job-time-service"><span class="worker-job-time"><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?></span><span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($job['cat_name']) ?></span></div>
+        <div class="worker-job-time-service">
+          <?php if($agendaSession): ?>
+            <?php $agendaEndTime=$agendaSession['end_time']??$job['scheduled_at']; ?>
+            <span class="worker-job-time"><?= e(date('D, M j · g:i A',strtotime($job['scheduled_at']))) ?> – <?= e(date('g:i A',strtotime((string)$agendaSession['work_date'].' '.$agendaEndTime))) ?></span>
+            <span class="booking-schedule-progress">Day <?= (int)$agendaSession['session_number'] ?> of <?= (int)$agendaSchedule['total_days'] ?></span>
+          <?php else: ?>
+            <span class="worker-job-time"><?= date('D, M j · g:i A', strtotime($job['scheduled_at'])) ?></span>
+          <?php endif; ?>
+          <span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($job['cat_name']) ?></span>
+        </div>
         <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($job['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($job['address']) ?></span></div>
+        <?php if($agendaSession): ?><span class="booking-schedule-progress">Completed <?= $agendaCompletedDays ?> of <?= (int)$agendaSchedule['total_days'] ?> Days</span><?php endif; ?>
       </div>
       <div class="worker-job-actions">
-        <span data-status="<?= e($job['status']) ?>"><?= e(ucwords(str_replace('_', ' ', $job['status']))) ?></span>
+        <span data-status="<?= e($agendaStatus) ?>"><?= e($agendaStatusLabel) ?></span>
         <a href="<?= BASE_URL ?>/chat.php?booking_id=<?= (int)$job['id'] ?>" class="btn btn-ghost btn-sm">Message</a>
         <?php if (($job['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
           <?php if (BookingPricing::specificQuoteEnabled($pdo) || !empty($job['has_quotations']) || $job['accepted_quotation_id'] !== null): ?>
@@ -1390,6 +1539,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
         <?php endif; ?>
       </div>
     </div>
+    <?php if(!$agendaSession): $scheduleBooking=$job;$bookingSchedule=$agendaSchedule;include __DIR__.'/../includes/partials/multiday_schedule.php'; endif; ?>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>

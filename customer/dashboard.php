@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/booking_schedule.php';
 require_once __DIR__ . '/../includes/customer_profile.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
 requireLogin(ROLE_CUSTOMER);
@@ -73,6 +74,11 @@ $stmt = $pdo->prepare("
 ");
 $stmt->execute([$user['id']]);
 $recentBookings = $stmt->fetchAll();
+$customerScheduleBookingIds = array_merge(
+    $activeBooking ? [(int)$activeBooking['id']] : [],
+    array_column($recentBookings, 'id')
+);
+$customerScheduleDataById = fetchBookingSessionSchedules($pdo, $customerScheduleBookingIds);
 
 require_once __DIR__ . '/../includes/phase5d_maintenance.php';
 $pendingActions = phase5dPendingActions($pdo, (int)$user['id'], 'customer');
@@ -223,6 +229,7 @@ include __DIR__ . '/../includes/header.php';
       </a>
     </div>
   </div>
+  <?php $scheduleBooking=$activeBooking;$bookingSchedule=$customerScheduleDataById[(int)$activeBooking['id']]??['total_days'=>(int)($activeBooking['total_days']??0),'total_minutes'=>(int)($activeBooking['total_minutes']??0),'sessions'=>[]];include __DIR__ . '/../includes/partials/multiday_schedule.php'; ?>
 </div>
 <?php endif; ?>
 
@@ -287,6 +294,7 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
       </div>
     </div>
+    <?php $scheduleBooking=$b;$bookingSchedule=$customerScheduleDataById[(int)$b['id']]??['total_days'=>(int)($b['total_days']??0),'total_minutes'=>(int)($b['total_minutes']??0),'sessions'=>[]];include __DIR__ . '/../includes/partials/multiday_schedule.php'; ?>
     <?php endforeach; ?>
   </div>
   <?php endif; ?>
