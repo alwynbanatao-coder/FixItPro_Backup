@@ -64,7 +64,7 @@ include __DIR__ . '/includes/header.php';
   <div class="container">
     <div class="hero-layout">
       <div class="hero-content animate-up">
-        <h1>Find <span style="color:var(--color-primary);">Skill Work</span><br>in Bacolod City</h1>
+        <h1>Find <span style="color:var(--color-primary);">Skilled Workers</span><br>in Bacolod City</h1>
         <p class="hero-sub">Discover qualified local workers through location-based recommendations, compare your options, and request a quotation for your household service needs.</p>
         <div class="hero-stats">
           <?php if ($isDemoMode): ?>
