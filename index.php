@@ -64,12 +64,21 @@ include __DIR__ . '/includes/header.php';
   <div class="container">
     <div class="hero-layout">
       <div class="hero-content animate-up">
-        <h1>Find a local pro<br>in <span>Bacolod City</span></h1>
-        <p class="hero-sub">Choose a service, compare workers and request a quote for your home repair.</p>
+        <h1>Find <span style="color:var(--color-primary);">Skilled Workers</span><br>in Bacolod City</h1>
+        <p class="hero-sub">Discover qualified local workers through location-based recommendations, compare your options, and request a quotation for your household service needs.</p>
+        <div class="hero-stats">
+          <?php if ($isDemoMode): ?>
+          <div class="stat-item"><span class="stat-label">Sample marketplace data</span></div>
+          <?php else: ?>
+          <div class="stat-item"><span class="stat-num"><?= (int)$stats['categories'] ?></span><span class="stat-label">Service Categories</span></div>
+          <div class="stat-item"><span class="stat-num"><?= (int)$stats['services'] ?></span><span class="stat-label">Specific Services</span></div>
+          <?php endif; ?>
+        </div>
+
         <form class="search-bar" action="<?= BASE_URL . $bookingEntryPath ?>" method="GET" id="heroSearchForm" onsubmit="return validateHeroSearch(this)">
           <label class="sr-only" for="heroServiceSelect">Select a service</label>
           <select name="<?= $specificCutover ? 'services' : 'category' ?>" id="heroServiceSelect" class="form-control">
-            <option value="">All services</option>
+            <option value="">All Services in Bacolod City</option>
             <?php if ($specificCutover): foreach ($categories as $cat): ?>
               <optgroup label="<?= e($cat['name']) ?>">
               <?php foreach ($services as $service): if ((int)$service['category_id'] !== (int)$cat['id']) continue; ?>
@@ -84,16 +93,7 @@ include __DIR__ . '/includes/header.php';
             <?= svgIcon('search', 16) ?> Find Workers
           </button>
         </form>
-        <p class="hero-signin-hint">Sign in to check availability and request a quote.</p>
-        <div class="hero-stats">
-          <?php if ($isDemoMode): ?>
-          <div class="stat-item"><span class="stat-label">Sample marketplace data</span></div>
-          <?php else: ?>
-          <div class="stat-item"><span class="stat-num"><?= (int)$stats['categories'] ?></span><span class="stat-label">Service Categories</span></div>
-          <div class="stat-item"><span class="stat-num"><?= (int)$stats['services'] ?></span><span class="stat-label">Specific Services</span></div>
-          <?php endif; ?>
-        </div>
-
+        <p style="font-size:.875rem;color:var(--text-secondary)">Sign in to compare eligible workers, select your services and request a personalized quotation.</p>
         <p style="font-size:.875rem;color:var(--text-secondary)">Offer services in Bacolod? <a class="public-worker-link" href="<?= BASE_URL ?>/register.php?role=worker">Become a Worker</a></p>
         <div class="hero-browse">
           <a href="#featured-workers" class="link-browse-workers">

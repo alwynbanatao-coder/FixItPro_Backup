@@ -227,27 +227,3 @@ body .otp-wrapper { min-height: 0; display: grid; align-items: stretch; justify-
   outline: 2px solid var(--color-primary-text);
   outline-offset: 2px;
 }
-
-.landing-page #home h1 span { color:var(--color-primary-text); }
-.landing-page #heroSearchForm {
-  padding:.4rem;
-  gap:.4rem;
-  border-radius:var(--radius-lg);
-  box-shadow:var(--shadow-md);
-}
-.landing-page #heroSearchForm :is(select,button) {
-  min-height:48px;
-  border-radius:var(--radius-md);
-  padding-block:.75rem;
-  font-size:1rem;
-}
-.landing-page #heroSearchForm select { padding-right:2.2rem; }
-.landing-page #heroSearchForm:focus-within { outline:2px solid var(--color-primary-text); outline-offset:3px; }
-.landing-page .hero-signin-hint { font-size:.85rem; margin:.75rem 0; color:var(--text-secondary); }
-@media (max-width:768px) {
-  .landing-page #home.hero { padding:calc(64px + 1.75rem) 0 2rem !important; }
-  .landing-page #home h1 { font-size:clamp(2rem,9vw,3rem); }
-  .landing-page #home .hero-sub { font-size:1rem; margin-bottom:1rem; }
-  .landing-page #heroSearchForm { flex-direction:column; }
-  .landing-page #heroSearchForm :is(select,button) { width:100%; flex:none; border:0; }
-}
