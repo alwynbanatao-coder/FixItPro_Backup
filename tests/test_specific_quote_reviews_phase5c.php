@@ -10,6 +10,38 @@ require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php'
 require_once __DIR__ . '/../includes/classes/SpecificServiceDiscovery.php';
 require_once __DIR__ . '/../includes/booking_reviews.php';
 
+$GLOBALS['phase5cProofPaths'] = [];
+register_shutdown_function(static function (): void {
+    if (!function_exists('deletePrivateUploadFile')) return;
+    foreach ($GLOBALS['phase5cProofPaths'] ?? [] as $path) {
+        if (is_string($path)) deletePrivateUploadFile($path);
+    }
+});
+
+function p5cSubmitWithProof(SpecificQuoteTravelService $service, int $bookingId, array $outcomes, string $notes): array {
+    $temporary = tempnam(sys_get_temp_dir(), 'phase5c-proof-');
+    if ($temporary === false) throw new RuntimeException('Could not create synthetic proof image.');
+    $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/pWQAAAAASUVORK5CYII=', true);
+    if ($png === false || file_put_contents($temporary, $png) === false) {
+        @unlink($temporary);
+        throw new RuntimeException('Could not write synthetic proof image.');
+    }
+    try {
+        $result = $service->submitCompletionReport($bookingId, $outcomes, $notes, [
+            'name' => 'synthetic-proof.png',
+            'tmp_name' => $temporary,
+            'size' => filesize($temporary),
+            'error' => UPLOAD_ERR_OK,
+        ]);
+        if (is_string($result['worker_completion_evidence'] ?? null)) {
+            $GLOBALS['phase5cProofPaths'][] = $result['worker_completion_evidence'];
+        }
+        return $result;
+    } finally {
+        @unlink($temporary);
+    }
+}
+
 $p = getDB();
 $p->exec("SET time_zone='+08:00'");
 if ($p->query('SELECT DATABASE()')->fetchColumn() !== 'skilledworker_backupdb_test' || (int)$p->query('SELECT @@port')->fetchColumn() !== 3307) {
@@ -17,6 +49,12 @@ if ($p->query('SELECT DATABASE()')->fetchColumn() !== 'skilledworker_backupdb_te
 }
 if (session_status() === PHP_SESSION_NONE) session_start();
 p4acheck(SpecificQuoteReviewService::schemaReady($p), 'Phase 5C reviews schema ready on test DB');
+try {
+    QuotationRequestService::quantity('1.000', 'Job');
+    throw new RuntimeException('Decimal quantity input unexpectedly passed whole-number validation.');
+} catch (DomainException) {
+    p4acheck(true, 'User-entered quotation quantities remain whole numbers');
+}
 
 $before = p4asnapshot($p);
 $triggers = p4atriggers($p);
@@ -51,7 +89,7 @@ try {
             'duration_minutes' => '60',
             'labor' => [$fx['services'][0] => [
                 'method' => 'fixed',
-                'amount' => '500.00',
+                'amount' => '500',
                 'scope_note' => 'Complete and inspect the agreed synthetic repair work.',
             ]],
         ]);
@@ -94,7 +132,7 @@ try {
 
     // 2. Customer-first submission -> hidden -> pre-pub edit -> worker submits -> immediate publication -> post-pub edit blocked
     $bid1 = $makeStarted('10:00:00');
-    $tSvc->submitCompletionReport($bid1, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'All done.');
+    p5cSubmitWithProof($tSvc, $bid1, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'All done.');
     p4alogin($fx['customer'], 'customer');
     $tSvc->confirmCompletion($bid1, false);
 
@@ -134,7 +172,7 @@ try {
 
     // 3. Cancelled booking with unresolved completion is rejected; resolved completion opens 7-day window from authoritative event
     $bid2 = $makeStarted('13:00:00');
-    $tSvc->submitCompletionReport($bid2, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'Done.');
+    p5cSubmitWithProof($tSvc, $bid2, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'Done.');
     $tSvc->emergencyWithdraw($bid2, 'Withdrawn after partial completion report.');
     p4alogin($fx['worker'], 'worker');
     p4areject(fn() => $rSvc->submitOrEditReview($bid2, 4, 'Unresolved submitted'), 'Cancelled booking with unresolved submitted completion rejected', 'mutually verified or appropriately resolved');
@@ -191,7 +229,7 @@ try {
     p4alogin((int)$fx['worker'], 'worker');
     $tSvc->acknowledgeWorkerSafety($bid);
     $tSvc->startWork($bid);
-    $tSvc->submitCompletionReport($bid, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'Done.');
+    p5cSubmitWithProof($tSvc, $bid, [$fx['services'][0] => ['status' => 'completed', 'reason' => 'Done']], 'Done.');
     p4alogin((int)$fx['customer'], 'customer');
     $tSvc->confirmCompletion($bid, false);
 

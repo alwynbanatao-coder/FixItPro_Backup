@@ -31,7 +31,7 @@ $booking = $stmt->fetch();
 // Check already reviewed
 $alreadyReviewed = false;
 if ($booking) {
-    $chk = $pdo->prepare('SELECT id FROM reviews WHERE booking_id=?');
+    $chk = $pdo->prepare('SELECT id FROM reviews WHERE booking_id=?' . (SpecificQuoteReviewService::schemaReady($pdo) ? " AND reviewer_role='customer'" : ''));
     $chk->execute([$bookingId]);
     $alreadyReviewed = (bool)$chk->fetch();
 }
@@ -108,29 +108,31 @@ include __DIR__ . '/../includes/header.php';
 </div>
 <?php else: ?>
 
-<div class="review-content" style="max-width:560px">
+<div class="review-content review-content--premium">
   <!-- Booking Summary -->
-  <div class="card mb-3">
-    <div style="display:flex;align-items:center;gap:1rem">
-      <span style="font-size:2.5rem;color:var(--color-primary);display:inline-flex;align-items:center;"><?= getCategoryIconSvg($booking['cat_icon'] ?? $booking['cat_name'], 36) ?></span>
+  <div class="card review-booking-summary mb-3">
+    <div class="review-booking-summary__icon" aria-hidden="true">
+      <span><?= getCategoryIconSvg($booking['cat_icon'] ?? $booking['cat_name'], 26) ?></span>
+    </div>
+    <div class="review-booking-summary__content">
       <div>
-        <h4><?= e($booking['cat_name']) ?></h4>
-        <p style="font-size:.875rem">Worker: <strong><?= e($booking['worker_name']) ?></strong></p>
-        <p style="font-size:.8rem;color:var(--text-muted)"><?= date('M d, Y', strtotime($booking['scheduled_at'])) ?></p>
+        <p class="review-booking-summary__label">Completed booking #<?= (int)$booking['id'] ?></p>
+        <h2><?= e($booking['cat_name']) ?></h2>
+        <p>With <strong><?= e($booking['worker_name']) ?></strong><span aria-hidden="true"> · </span><?= e(date('M j, Y', strtotime($booking['scheduled_at']))) ?></p>
       </div>
     </div>
   </div>
 
   <?php if ($error): ?><div class="alert alert-danger" role="alert" aria-live="polite"><?= e($error) ?></div><?php endif; ?>
 
-  <div class="card">
+  <div class="card review-form-card">
     <form method="POST" action="" <?= $reviewModal ? '' : 'data-loading' ?> id="reviewForm">
       <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
       <input type="hidden" name="booking_id" value="<?= $bookingId ?>">
 
-      <div style="text-align:center;margin-bottom:1.5rem">
-        <label style="font-size:1rem;font-weight:600;display:block;margin-bottom:.25rem">How would you rate <?= e($booking['worker_name']) ?>?</label>
-        <p style="font-size:.8rem;color:var(--text-muted);margin:0">Rate each category below — overall score is computed automatically.</p>
+      <div class="review-form-intro">
+        <h2>How was your experience?</h2>
+        <p>Your category ratings make up the overall score. Your review helps this worker and future customers.</p>
       </div>
 
       <?php foreach ([
@@ -153,13 +155,13 @@ include __DIR__ . '/../includes/header.php';
       <?php endforeach; ?>
 
       <!-- Overall Rating Display (auto-computed) -->
-      <div id="overallDisplay" style="text-align:center;padding:1rem;margin:1rem 0;border-radius:var(--radius-md);background:var(--bg-secondary);border:1px solid var(--border);display:none">
-        <div style="font-size:.8rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:.35rem">Overall Rating</div>
-        <div style="display:flex;align-items:center;justify-content:center;gap:.5rem">
-          <span id="overallStarsDisplay" style="display:inline-flex;gap:2px;color:var(--color-warning)"></span>
-          <span id="overallValue" style="font-size:1.5rem;font-weight:800"></span>
+      <div id="overallDisplay" class="review-overall-summary" style="display:none">
+        <div class="review-overall-summary__copy"><span>Overall rating</span><small>Average of your three scores</small></div>
+        <div class="review-overall-summary__score">
+          <span id="overallStarsDisplay" aria-hidden="true"></span>
+          <span id="overallValue"></span>
         </div>
-        <div id="overallLabel" style="font-size:.85rem;color:var(--text-muted);margin-top:.25rem"></div>
+        <span id="overallLabel" class="review-overall-summary__label"></span>
       </div>
 
       <div class="form-group">
@@ -168,10 +170,11 @@ include __DIR__ . '/../includes/header.php';
                   placeholder="Describe your experience in detail…"></textarea>
       </div>
 
-      <button type="submit" class="btn btn-primary btn-full btn-lg" id="submitBtn" disabled
-              style="display:inline-flex;align-items:center;justify-content:center;gap:6px;">
+      <div class="review-submit-row">
+      <button type="submit" class="btn btn-primary btn-full btn-lg" id="submitBtn" disabled>
         <?= svgIcon('star', 18) ?> Submit Review
       </button>
+      </div>
       <p id="reviewSubmitError" class="review-submit-error" role="alert" tabindex="-1" hidden></p>
     </form>
     <section id="reviewSubmitSuccess" tabindex="-1" role="status" hidden>
@@ -232,7 +235,7 @@ function updateOverall() {
     document.getElementById('overallStarsDisplay').innerHTML = starsHtml;
     document.getElementById('overallValue').textContent = avg.toFixed(1);
     document.getElementById('overallLabel').textContent = labels[rounded - 1];
-    display.style.display = 'block';
+    display.style.display = 'grid';
     submitBtn.disabled = reviewSubmitting || reviewConfirmed;
   } else {
     display.style.display = 'none';

@@ -3,6 +3,7 @@ require_once __DIR__ . '/../includes/auth.php';
 requireLogin(ROLE_WORKER);
 require_once __DIR__ . '/../includes/payment_acknowledgment_view.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
+require_once __DIR__ . '/../includes/booking_reviews.php';
 $user = getCurrentUser();
 $pdo  = getDB();
 $wp   = getCurrentWorkerProfile();
@@ -12,6 +13,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     verifyCsrf();
 
     $pubReviewFilter = SpecificQuoteReviewService::publishedWorkerReviewSql($pdo);
+
+    if ($_POST['action'] === 'submit_legacy_customer_review') {
+        try {
+            $created = submitLegacyWorkerReview($pdo, (int)$user['id'], (int)($_POST['booking_id'] ?? 0), $_POST);
+            flash('success', $created ? 'Your review of the customer was submitted.' : 'You already submitted a review for this booking.');
+        } catch (Throwable $e) {
+            flash('error', $e instanceof DomainException || $e instanceof InvalidArgumentException
+                ? $e->getMessage() : 'Could not submit your customer review. Please try again.');
+            if ($e instanceof PDOException) error_log('Legacy worker review submission failed: ' . $e->getMessage());
+        }
+        redirect('/worker/reports.php#completed-jobs');
+    }
 
     if ($_POST['action'] === 'reply_review') {
         $reviewId = (int)($_POST['review_id'] ?? 0);
@@ -128,17 +141,21 @@ $totalPages = ceil($totalCompleted / $limit);
 
 $scopeSql = BookingPricing::serviceScopeSql('b', 'c');
 $totalSql = BookingPricing::displayTotalSql('b');
+$reviewRolesReady = SpecificQuoteReviewService::schemaReady($pdo);
+$workerReviewSelect = $reviewRolesReady ? 'wr.id AS worker_review_id, wr.rating AS worker_review_rating, wr.comment AS worker_review_comment,' : 'NULL AS worker_review_id, NULL AS worker_review_rating, NULL AS worker_review_comment,';
+$workerReviewJoin = $reviewRolesReady ? "LEFT JOIN reviews wr ON wr.booking_id=b.id AND wr.reviewer_role='worker' AND wr.is_hidden=0 AND wr.is_published=1" : '';
 $completedJobs = $pdo->prepare("
-    SELECT b.id, b.booking_model, b.accepted_quotation_id, b.scheduled_at, b.updated_at, b.address,
+    SELECT b.id, b.customer_id, b.booking_model, b.accepted_quotation_id, b.scheduled_at, b.updated_at, b.address,
            b.estimated_labor_cost AS legacy_estimated_labor_cost,
            {$totalSql} AS estimated_labor_cost,
            {$scopeSql} AS cat_name, c.icon AS cat_icon,
            u.name AS customer_name,
-           r.rating, r.comment
+           {$workerReviewSelect} r.rating, r.comment
     FROM bookings b
     LEFT JOIN categories c ON b.category_id = c.id
     JOIN users u ON b.customer_id = u.id
     LEFT JOIN reviews r ON r.booking_id = b.id AND " . SpecificQuoteReviewService::publishedWorkerReviewSql($pdo, 'r') . "
+    {$workerReviewJoin}
     WHERE b.worker_id = ? AND b.status = 'completed'
     ORDER BY b.updated_at DESC
     LIMIT ? OFFSET ?
@@ -439,7 +456,7 @@ include __DIR__ . '/../includes/header.php';
             <span style="font-weight:600"><?= e($b['cat_name']) ?></span>
           </div>
         </td>
-        <td data-label="Customer"><?= e($b['customer_name']) ?></td>
+        <td data-label="Customer"><a class="worker-customer-profile-link" href="<?= e(BASE_URL) ?>/worker/customer_profile.php?customer_id=<?= (int)$b['customer_id'] ?>"><?= e($b['customer_name']) ?></a></td>
         <td data-label="Estimated / Agreed price" class="payment-money">
           <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
             <?= (float)($b['estimated_labor_cost'] ?? 0) > 0 ? 'Agreed ₱' . number_format((float)$b['estimated_labor_cost'], 2) : '—' ?>
@@ -480,7 +497,25 @@ include __DIR__ . '/../includes/header.php';
                   $wRevLabel = $wRevState['can_submit'] ? 'Rate & Review' : ($wRevState['can_edit'] ? 'Edit Pending Review' : 'View Reviews');
                   echo '<a href="' . BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$b['id'] . '" class="btn btn-sm ' . (($wRevState['can_submit'] || $wRevState['can_edit']) ? 'btn-primary' : 'btn-outline') . '">' . e($wRevLabel) . '</a>';
                 }
-              } elseif ($paymentInstalled) {
+              } else {
+                if (($b['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly' && $reviewRolesReady) {
+                  if (!empty($b['worker_review_id'])) {
+                    echo '<span class="badge badge-success">You reviewed customer</span>';
+                  } else {
+                    echo '<details class="worker-customer-review-form"><summary class="btn btn-success btn-sm">Rate customer</summary>';
+                    echo '<form method="POST" action="' . e(BASE_URL . '/worker/reports.php#completed-jobs') . '" class="worker-customer-review-form__body">';
+                    echo '<input type="hidden" name="csrf_token" value="' . e(csrf()) . '"><input type="hidden" name="action" value="submit_legacy_customer_review"><input type="hidden" name="booking_id" value="' . (int)$b['id'] . '">';
+                    echo '<fieldset class="worker-review-rating"><legend>Customer rating</legend><p class="form-text">How was your experience working with this customer?</p><div class="star-row">';
+                    for ($ratingChoice = 1; $ratingChoice <= 5; $ratingChoice++) {
+                      echo '<label class="star-label" title="' . $ratingChoice . ' out of 5 stars"><input type="radio" name="rating" value="' . $ratingChoice . '" aria-label="' . $ratingChoice . ' out of 5 stars" required><span aria-hidden="true">' . svgIcon('star', 20) . '</span></label>';
+                    }
+                    echo '</div></fieldset>';
+                    echo '<label>Feedback <span class="worker-review-optional">Optional</span><textarea name="comment" class="form-control" maxlength="2000" rows="3" placeholder="Share useful feedback about the customer."></textarea></label>';
+                    echo '<button type="submit" class="btn btn-success btn-sm">Submit Review</button></form></details>';
+                  }
+                }
+              }
+              if (($b['booking_model'] ?? 'legacy_hourly') !== 'specific_quote' && $paymentInstalled) {
                 $bModalBooking = $b + ['status' => 'completed'];
                 $bBtnLabel = !$bPay
                   ? 'Record Cash Payment'

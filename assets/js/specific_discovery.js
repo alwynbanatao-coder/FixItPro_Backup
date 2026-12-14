@@ -178,6 +178,7 @@ window.FixItDiscoveryMount = function () {
         document.getElementById('step2Street').value = savedAddress.street;
         document.getElementById('step2Landmark').value = savedAddress.landmark;
         applyDestinationPin(savedAddress.lat, savedAddress.lng, true);
+        window.FixItToast?.success('Location updated', 'Service destination pin updated.');
     });
     savedButton.disabled = form.dataset.hasSavedPin !== '1';
     locationButton('Enter another address', () => {
@@ -918,6 +919,7 @@ window.FixItDiscoveryMount = function () {
         }
         if (dates.length >= 7) {
             if (status) status.textContent = 'A project can include no more than seven work dates.';
+            window.FixItToast?.warning('Schedule limit reached', 'Maximum of 7 work days allowed per project.');
             return;
         }
         setMultiDayDates([...dates, dateKey], `${formatCalendarDate(dateKey)} added. Set its daily shift on the right.`);
@@ -1331,6 +1333,12 @@ window.FixItDiscoveryMount = function () {
             focusTarget = document.getElementById('step2PreferredDateTrigger');
         } else if (mode === 'multi_day') {
             const parsed = readMultiDaySessions();
+            if (selectedMultiDayDates().length < 2) {
+                const message = 'Select at least 2 work dates for a multi-day project.';
+                showSchedulePickerError(message, document.getElementById('guidedMultiDayCalendar'));
+                window.FixItToast?.warning('More dates required', message);
+                return;
+            }
             const validated = parsed.error
                 ? { sessions: [], error: parsed.error }
                 : validateCommittedMultiDaySessions(parsed.sessions);
@@ -1373,7 +1381,18 @@ window.FixItDiscoveryMount = function () {
         updateSchedulePickerSummary();
         updateStep2ScheduleContext();
         closeSchedulePicker(true);
+        if (mode === 'multi_day') {
+            window.FixItToast?.success('Schedule updated', `Multi-day schedule applied (${selectedMultiDayDates().length} work days).`);
+        } else {
+            window.FixItToast?.success('Schedule updated', 'Preferred schedule updated.');
+        }
         if (mode === 'multi_day' && currentStep >= 2 && selectedServiceIds().length) {
+            const revalidateNotice = document.getElementById('step2RevalidateNotice');
+            if (selectedWorker && revalidateNotice) {
+                revalidateNotice.className = 'alert alert-info';
+                revalidateNotice.hidden = false;
+                revalidateNotice.textContent = 'Your schedule changed, so the previous worker selection was cleared. Choose a worker again after availability is checked for every selected date.';
+            }
             selectedWorker = null;
             step2Eligible = false;
             const workerIdField = document.getElementById('guidedWorkerId');
@@ -1772,6 +1791,9 @@ window.FixItDiscoveryMount = function () {
                         notice.hidden = false;
                         notice.textContent = message;
                     }
+                    if (Array.isArray(data.conflicts) && data.conflicts.length) {
+                        window.FixItToast?.warning('Schedule conflict', "One or more selected dates conflict with this worker's schedule.");
+                    }
                     return;
                 }
                 step2Eligible = true;
@@ -1789,6 +1811,13 @@ window.FixItDiscoveryMount = function () {
                 }
             } catch (error) {
                 if (!active || sequence !== eligibilitySequence) return;
+                window.FixItToast?.show({
+                    type: 'error',
+                    title: 'Unable to save changes',
+                    message: 'Unable to save changes. Check your connection and try again.',
+                    duration: 8000,
+                    action: { label: 'Retry', onClick: () => revalidateStep2Schedule() },
+                });
                 if (notice) {
                     notice.classList.replace('alert-info', 'alert-danger');
                     notice.hidden = false;
@@ -1873,6 +1902,7 @@ window.FixItDiscoveryMount = function () {
         const svcBox = document.getElementById('step3ReviewServices');
         const workerBox = document.getElementById('step3ReviewWorker');
         const schedBox = document.getElementById('step3ReviewSchedule');
+        const destinationBox = document.getElementById('step3ReviewDestination');
         const notesBox = document.getElementById('step3ReviewNotes');
 
         if (svcBox) {
@@ -1949,13 +1979,22 @@ window.FixItDiscoveryMount = function () {
             } else {
                 lines.push(`Proposed appointment (not reserved): ${appointmentLabel(pref)}${selectedSuggestionKind === 'alternative' ? ' (alternative)' : ''}`);
             }
-            lines.push(`Address: ${street}, ${landmark}, ${brgy}, Bacolod City`, `Recipient: ${recType}`);
             lines.forEach(txt => {
                 const p = document.createElement('p');
                 p.style.margin = '0 0 .3rem';
                 p.style.fontSize = '.86rem';
                 p.textContent = txt;
                 schedBox.appendChild(p);
+            });
+        }
+        if (destinationBox) {
+            destinationBox.replaceChildren();
+            [`${street}, ${landmark}, ${brgy}, Bacolod City`, `Service recipient: ${recType}`].forEach(text => {
+                const line = document.createElement('p');
+                line.style.margin = '0 0 .3rem';
+                line.style.fontSize = '.86rem';
+                line.textContent = text;
+                destinationBox.appendChild(line);
             });
         }
         if (notesBox) {
@@ -2372,6 +2411,7 @@ window.FixItDiscoveryMount = function () {
             }
             setNotice('');
             applyDestinationPin(lat.toFixed(6), lng.toFixed(6), true, true);
+            window.FixItToast?.success('Location updated', 'Service destination pin updated.');
             goToStep(1);
         });
     }
@@ -2402,6 +2442,7 @@ window.FixItDiscoveryMount = function () {
                     return;
                 }
                 applyDestinationPin(pos.lat.toFixed(6), pos.lng.toFixed(6), true, true);
+                window.FixItToast?.success('Location updated', 'Service destination pin updated.');
             });
             if (!HAS_SAVED_PIN) destMarker.setOpacity(0);
             destMap.on('click', ev => {
@@ -2416,6 +2457,7 @@ window.FixItDiscoveryMount = function () {
                     notice.textContent = '';
                 }
                 applyDestinationPin(cLat.toFixed(6), cLng.toFixed(6), true, true);
+                window.FixItToast?.success('Location updated', 'Service destination pin updated.');
             });
             document.getElementById('placeDestinationPin')?.addEventListener('click', () => {
                 const center = destMap.getCenter();
@@ -2424,6 +2466,7 @@ window.FixItDiscoveryMount = function () {
                     return;
                 }
                 applyDestinationPin(center.lat.toFixed(6), center.lng.toFixed(6), true, true);
+                window.FixItToast?.success('Location updated', 'Service destination pin updated.');
             }, { signal: lifecycle.signal });
             const bindExpandToggle = (btnId, targetEl, mapGetter) => {
                 const btn = document.getElementById(btnId);
@@ -2534,6 +2577,24 @@ window.FixItDiscoveryMount = function () {
     document.getElementById('btnBackToStep1')?.addEventListener('click', () => goToStep(1));
     document.getElementById('btnBackToStep2')?.addEventListener('click', () => goToStep(2));
     document.getElementById('btnEditServiceDetails')?.addEventListener('click', () => goToStep(1));
+    document.querySelectorAll('[data-review-edit]').forEach(button => button.addEventListener('click', () => {
+        const target = button.dataset.reviewEdit;
+        goToStep(target === 'services' ? 1 : 2);
+        later(() => {
+            if (target === 'schedule') {
+                document.getElementById('schedulePickerTrigger')?.click();
+                return;
+            }
+            const focusTarget = target === 'services'
+                ? document.getElementById('toggleServiceDrawerBtn')
+                : target === 'worker'
+                    ? document.querySelector('.guided-worker-card button')
+                    : target === 'destination'
+                        ? document.getElementById('step2Street')
+                        : document.getElementById('step2Notes');
+            focusTarget?.focus?.();
+        }, 80);
+    }, { signal: lifecycle.signal }));
 
     document.getElementById('btnAddMultiDaySession')?.addEventListener('click', () => {
         let nextDate = document.querySelector('#guidedMultiDayCalendar .fx-calendar-day:not(:disabled):not([aria-pressed="true"])');
@@ -2565,6 +2626,7 @@ window.FixItDiscoveryMount = function () {
                     [dateKeyFromUtc(first), dateKeyFromUtc(second)],
                     'Two consecutive work dates selected. Set each daily shift.',
                 );
+                window.FixItToast?.info('Schedule preset', 'Schedule preset applied.');
                 multiDayCalendarMonth = monthFromDateKey(dateKeyFromUtc(first));
                 renderMultiDayCalendar();
                 return;
@@ -2576,6 +2638,7 @@ window.FixItDiscoveryMount = function () {
                 if ([1, 3, 5].includes(cursor.getUTCDay())) dates.push(dateKeyFromUtc(cursor));
             }
             setMultiDayDates(dates, 'Monday, Wednesday, and Friday dates selected. Set each daily shift.');
+            window.FixItToast?.info('Schedule preset', 'Schedule preset applied.');
             multiDayCalendarMonth = monthFromDateKey(dates[0]);
             renderMultiDayCalendar();
         }, { signal: lifecycle.signal });
@@ -2590,6 +2653,7 @@ window.FixItDiscoveryMount = function () {
             end.value = firstEnd.value;
         });
         refreshMultiDayRows(true);
+        window.FixItToast?.info('Hours copied', 'Day 1 shift window copied to all selected dates.');
     }, { signal: lifecycle.signal });
     initializeDatePickers();
     refreshMultiDayRows();
@@ -2660,12 +2724,14 @@ window.FixItDiscoveryMount = function () {
             if (!file) { clearPhoto(false); return; }
             if (!allowedMime.has(file.type) || !allowedExt.test(file.name || '')) {
                 clearPhoto(true);
-                if (errorBox) { errorBox.textContent = 'Unsupported file type. Please choose a JPG, PNG, or WebP image.'; errorBox.hidden = false; }
+                if (errorBox) { errorBox.textContent = 'Invalid file. Upload a JPG, PNG, or WebP under 5 MB.'; errorBox.hidden = false; }
+                window.FixItToast?.error('Photo not attached', 'Invalid file. Upload a JPG, PNG, or WebP under 5 MB.');
                 return;
             }
             if (file.size < 1 || file.size > maxBytes) {
                 clearPhoto(true);
-                if (errorBox) { errorBox.textContent = 'Photo exceeds the 5 MB size limit. Please choose a smaller image.'; errorBox.hidden = false; }
+                if (errorBox) { errorBox.textContent = 'Invalid file. Upload a JPG, PNG, or WebP under 5 MB.'; errorBox.hidden = false; }
+                window.FixItToast?.error('Photo not attached', 'Invalid file. Upload a JPG, PNG, or WebP under 5 MB.');
                 return;
             }
             if (errorBox) { errorBox.hidden = true; errorBox.textContent = ''; }
@@ -2678,6 +2744,7 @@ window.FixItDiscoveryMount = function () {
                 sizeEl.textContent = kb >= 1024 ? (kb / 1024).toFixed(2) + ' MB' : Math.max(1, Math.round(kb)) + ' KB';
             }
             if (previewBox) previewBox.hidden = false;
+            window.FixItToast?.success('Photo attached', 'Problem photo attached.');
         });
         removeBtn?.addEventListener('click', () => clearPhoto(false));
     })();
@@ -2884,12 +2951,24 @@ window.FixItDiscoveryMount = function () {
                 errBox.textContent = data.error || 'Could not submit quotation request. Check your details and try again.';
                 errBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
             }
+            window.FixItToast?.show({
+                type: 'error',
+                title: 'Unable to save changes',
+                message: 'Unable to save changes. Check your connection and try again.',
+                action: { label: 'Retry', onClick: () => submitForm.requestSubmit() },
+            });
         } catch (err) {
             if (err?.name === 'AbortError') return;
             if (errBox) {
                 errBox.hidden = false;
                 errBox.textContent = 'Network error while submitting quotation request. Please check your connection and try again.';
             }
+            window.FixItToast?.show({
+                type: 'error',
+                title: 'Unable to save changes',
+                message: 'Unable to save changes. Check your connection and try again.',
+                action: { label: 'Retry', onClick: () => submitForm.requestSubmit() },
+            });
         } finally {
             if (btn) { btn.disabled = false; btn.removeAttribute('aria-busy'); }
         }

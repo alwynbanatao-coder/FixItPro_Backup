@@ -483,6 +483,7 @@ window.FIXITPRO_SERVER_NOW_MS = <?= (int)floor(microtime(true) * 1000) ?>;
 <?php if ($selectedJobUpdate && in_array($selectedJobUpdate['status'], ['reschedule_requested', 'completed'], true)): ?>
 <section class="card mb-3" aria-labelledby="selected-job-update">
   <h2 id="selected-job-update">Booking #<?= (int)$selectedJobUpdate['id'] ?> · <?= $selectedJobUpdate['status'] === 'completed' ? 'Work complete' : 'Waiting for customer response' ?></h2>
+  <button type="button" class="btn btn-ghost btn-sm" data-copy-reference="<?= (int)$selectedJobUpdate['id'] ?>" aria-label="Copy booking reference">Copy reference</button>
   <?php $scheduleBooking=$selectedJobUpdate;$bookingSchedule=$workerScheduleDataById[(int)$selectedJobUpdate['id']]??['total_days'=>(int)($selectedJobUpdate['total_days']??0),'total_minutes'=>(int)($selectedJobUpdate['total_minutes']??0),'sessions'=>[]];include __DIR__.'/../includes/partials/multiday_schedule.php'; ?>
   <?php if ($selectedJobUpdate['status'] === 'reschedule_requested'): ?>
     <p>Original time: <?= e(date('M d, g:i A', strtotime($selectedJobUpdate['scheduled_at']))) ?>.
@@ -593,12 +594,17 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
 
 <!-- Active Job Handoff Section (Simplified View) -->
 <div id="activeJobHandoffSection" class="active-job-handoff-card<?= $activeJobIsSpecificQuote ? ' specific-quote-workflow-card' : '' ?>" style="<?= $activeJob ? 'display:block;' : 'display:none;' ?>">
+  <p id="bookingRefreshStatus" role="status" aria-live="polite" style="font-size:.85rem;min-height:1.2em;margin:.25rem 0 .75rem;">
+    <span id="bookingRefreshMessage"></span>
+    <button type="button" class="btn btn-ghost btn-sm" id="refreshWorkerBookingActions" hidden>Refresh available actions</button>
+  </p>
   <?php if ($activeJob && $activeJobIsSpecificQuote):
     $wActivePay = (($activeJob['status'] ?? '') === 'completed' && $paymentInstalled)
       ? PaymentAcknowledgmentService::getForBooking($pdo, (int)$activeJob['id'])
       : null;
     $wPayStatus = (string)($wActivePay['status'] ?? '');
   ?>
+  <div id="bookingLifecycleStepper">
   <?= renderBookingLifecycleStepper($activeJob, ROLE_WORKER, [
     'readiness_requested' => !empty($activeTravelAuth['readiness_requested_at']) && empty($activeTravelAuth['readiness_confirmed_at']),
     'safety_confirmed' => !empty($activeTravelAuth['safety_verified_at']),
@@ -610,6 +616,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
     'cash_disputed' => $wPayStatus === PaymentAcknowledgmentService::STATUS_DISPUTED,
     'review_url' => BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$activeJob['id'],
   ]) ?>
+  </div>
   <?php endif; ?>
   <div class="active-job-header">
     <div>
@@ -985,7 +992,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
               <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
               <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
               <p style="font-size:.82rem;margin:0 0 .4rem;">Confirm that the work area appears safe to begin. This does not waive any safety rights or future complaints.</p>
-              <button type="submit" class="btn btn-primary btn-sm">Acknowledge On-Site Safety</button>
+              <button type="submit" class="btn btn-success btn-sm">Acknowledge On-Site Safety</button>
             </form>
           <?php elseif (empty($activeTravelAuth['safety_verified_at'])): ?>
             <p role="status" style="font-size:.85rem;">Your safety acknowledgment is recorded. Waiting for the customer's independent safety acknowledgment.</p>
@@ -1151,7 +1158,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
                   <input type="hidden" name="action" value="confirm_worker_arrival"><input type="hidden" name="arrival_method" value="gps">
                   <input type="hidden" name="id" value="<?= (int)$activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
                   <input type="hidden" name="redirect_to" value="/worker/dashboard.php?booking_id=<?= (int)$activeJob['id'] ?>">
-                  <button type="submit" class="btn btn-primary btn-sm"><?= empty($activeTravelAuth['customer_arrival_confirmed_at']) ? 'Confirm arrival with recent GPS' : 'Confirm Arrival' ?></button>
+                  <button type="submit" class="btn btn-success btn-sm"><?= empty($activeTravelAuth['customer_arrival_confirmed_at']) ? 'Confirm arrival with recent GPS' : 'Confirm Arrival' ?></button>
                 </form>
                 <div id="workerGpsArrivalFeedback" class="alert alert-danger" role="alert" hidden style="margin:0 0 .5rem;"></div>
                 <?php if (empty($activeTravelAuth['customer_arrival_confirmed_at'])): ?>
@@ -1327,7 +1334,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
       <?php elseif ($activeJob['status'] === 'arrived'): ?>
       <form method="POST" action="<?= BASE_URL ?>/api/booking.php" class="active-job-primary-form">
         <input type="hidden" name="action" value="start"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-        <button type="submit" class="btn btn-primary active-job-action-btn" data-confirm="Start service now?" <?= !$canStartWork ? 'disabled' : '' ?>>
+        <button type="submit" class="btn btn-success active-job-action-btn" data-confirm="Start service now?" <?= !$canStartWork ? 'disabled' : '' ?>>
           <?= svgIcon('wrench', 16) ?> Start Work
         </button>
       </form>
@@ -1347,7 +1354,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
         <input type="file" id="proofInput" name="proof_image" accept="image/jpeg,image/png,image/webp" capture="environment" style="display:none" form="completeForm" onchange="handlePhotoSelection(this)">
         <form method="POST" action="<?= BASE_URL ?>/api/booking.php" id="completeForm" style="display:none;margin-top:.75rem" enctype="multipart/form-data">
           <input type="hidden" name="action" value="complete"><input type="hidden" name="id" value="<?= $activeJob['id'] ?>"><input type="hidden" name="csrf_token" value="<?= csrf() ?>">
-          <button type="submit" class="btn btn-secondary active-job-action-btn" style="width:100%" data-confirm="Mark the work complete? Discuss any additional time and compensation directly with the customer."><?= svgIcon('checkmark', 16) ?> Complete Job</button>
+          <button type="submit" class="btn btn-success active-job-action-btn" style="width:100%" data-confirm="Mark the work complete? Discuss any additional time and compensation directly with the customer."><?= svgIcon('checkmark', 16) ?> Complete Job</button>
         </form>
       </div>
       <?php endif; ?>
@@ -1468,7 +1475,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
           <?php endif; ?>
           <span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($appointment['cat_name']) ?></span>
         </div>
-        <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($appointment['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($appointment['address']) ?></span></div>
+        <div class="worker-job-customer-addr"><a class="worker-job-customer worker-customer-profile-link" href="<?= e(BASE_URL) ?>/worker/customer_profile.php?customer_id=<?= (int)$appointment['customer_id'] ?>&amp;return_to=dashboard"><?= e($appointment['customer_name']) ?></a><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($appointment['address']) ?></span></div>
         <?php if($agendaSession): ?><span class="booking-schedule-progress">Completed <?= $agendaCompletedDays ?> of <?= (int)$agendaSchedule['total_days'] ?> Days</span><?php endif; ?>
         <?php if (!empty($appointment['customer_phone'])): ?><a href="tel:<?= e($appointment['customer_phone']) ?>" class="worker-job-phone" style="font-variant-numeric:tabular-nums;" title="Call <?= e($appointment['customer_phone']) ?>"><span><?= e($appointment['customer_phone']) ?></span></a><?php endif; ?>
       </div>
@@ -1518,7 +1525,7 @@ $renderWorkerSettlementPanel = static function (array $job) use ($pdo): void {
           <?php endif; ?>
           <span class="worker-job-dot">·</span><span class="worker-job-service"><?= e($job['cat_name']) ?></span>
         </div>
-        <div class="worker-job-customer-addr"><span class="worker-job-customer"><?= e($job['customer_name']) ?></span><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($job['address']) ?></span></div>
+        <div class="worker-job-customer-addr"><a class="worker-job-customer worker-customer-profile-link" href="<?= e(BASE_URL) ?>/worker/customer_profile.php?customer_id=<?= (int)$job['customer_id'] ?>&amp;return_to=dashboard"><?= e($job['customer_name']) ?></a><span class="worker-job-dot">·</span><span class="worker-job-addr"><?= e($job['address']) ?></span></div>
         <?php if($agendaSession): ?><span class="booking-schedule-progress">Completed <?= $agendaCompletedDays ?> of <?= (int)$agendaSchedule['total_days'] ?> Days</span><?php endif; ?>
       </div>
       <div class="worker-job-actions">
@@ -1888,6 +1895,26 @@ window.FixItWorkerGPS = FixItWorkerLocation.start({
   maxAgeMs: 60000,
   retryElement: document.getElementById('workerGpsRetry'),
   statusElement: document.getElementById('workerGpsStatus'),
+  onStatus: data => {
+    const host = document.getElementById('bookingLifecycleStepper');
+    if (typeof data.lifecycle_html === 'string' && host && host.innerHTML.trim() !== data.lifecycle_html.trim()) {
+      host.innerHTML = data.lifecycle_html;
+      const message = document.getElementById('bookingRefreshMessage');
+      const refreshButton = document.getElementById('refreshWorkerBookingActions');
+      if (message) message.textContent = 'Booking status updated. Refresh to load the latest available actions.';
+      if (refreshButton) {
+        refreshButton.hidden = false;
+        if (!refreshButton.dataset.bound) {
+          refreshButton.addEventListener('click', () => window.location.reload());
+          refreshButton.dataset.bound = '1';
+        }
+      }
+    }
+    if (data.status_label) {
+      const statusText = document.getElementById('activeJobStatusText');
+      if (statusText) statusText.textContent = data.status_label;
+    }
+  },
   onFix: updateWorkerTravelMap
 });
 const workerGpsArrivalForm = document.querySelector('.worker-gps-arrival-confirmation');
@@ -1936,8 +1963,14 @@ if (activeJobId > 0) {
   let bookingStatusFailures = 0;
   let bookingStatusTimer = null;
   let bookingStatusController = null, bookingStatusInFlight = false, bookingStatusStopped = false, bookingStatusGeneration = 0;
-  const bookingStatusIntervalMs = <?= $activeTravelBookingId > 0 ? 10000 : 30000 ?>;
+  const isSpecificLifecycle = <?= json_encode((bool)$activeJobIsSpecificQuote) ?>;
+  const lifecycleStatusViaGps = isSpecificLifecycle && <?= json_encode($activeTravelBookingId > 0) ?>;
+  const bookingStatusIntervalMs = isSpecificLifecycle ? 5000 : (<?= $activeTravelBookingId > 0 ? 10000 : 30000 ?>);
+  const lifecycleHost = document.getElementById('bookingLifecycleStepper');
   const bookingRefreshStatus = document.getElementById('bookingRefreshStatus');
+  const bookingRefreshMessage = document.getElementById('bookingRefreshMessage');
+  const refreshWorkerActions = document.getElementById('refreshWorkerBookingActions');
+  refreshWorkerActions?.addEventListener('click', () => window.location.reload());
   const initialLifecycleFingerprint = <?= json_encode($initialLifecycleFingerprint) ?>;
   const customerArrivalConfirmationNotice = document.getElementById('customerArrivalConfirmationNotice');
   async function refreshActiveBookingStatus() {
@@ -1957,8 +1990,16 @@ if (activeJobId > 0) {
       const result = await response.json();
       if (bookingStatusStopped || generation !== bookingStatusGeneration) return;
       if (!response.ok || !result.success) throw new Error(result.error || 'Booking status refresh failed.');
-      if (typeof result.lifecycle_fingerprint !== 'string') throw new Error('Booking lifecycle refresh returned an invalid state.');
+      if (typeof result.lifecycle_fingerprint !== 'string' || typeof result.lifecycle_html !== 'string') throw new Error('Booking lifecycle refresh returned an invalid state.');
       bookingStatusFailures = 0;
+      const lifecycleChanged = lifecycleHost && lifecycleHost.innerHTML.trim() !== result.lifecycle_html.trim();
+      if (isSpecificLifecycle && lifecycleChanged) lifecycleHost.innerHTML = result.lifecycle_html;
+      if (isSpecificLifecycle && lifecycleChanged) {
+        const message = document.getElementById('bookingRefreshMessage');
+        const refreshButton = document.getElementById('refreshWorkerBookingActions');
+        if (message) message.textContent = 'Booking status updated. Refresh to load the latest available actions.';
+        if (refreshButton) refreshButton.hidden = false;
+      }
       if (result.customer_arrival_confirmed_at !== customerArrivalConfirmedAt) {
         customerArrivalConfirmedAt = result.customer_arrival_confirmed_at;
         if (customerArrivalConfirmationNotice) customerArrivalConfirmationNotice.hidden = !customerArrivalConfirmedAt;
@@ -1972,24 +2013,28 @@ if (activeJobId > 0) {
       if (<?= $activeTravelBookingId ?> > 0 && (!result.tracking_eligible || result.travel_started_at_ms !== <?= $activeTravelBookingId ? (int)$activeJob['travel_started_at_ms'] : 0 ?>)) {
         window.FixItWorkerGPS?.stop('This travel session ended. Open another booking explicitly to start its location sharing.');
       }
-      if (Boolean(result.cancellation_hold) !== <?= $activeCancellation ? 'true' : 'false' ?>) { window.location.reload(); return; }
-      if (result.lifecycle_fingerprint !== initialLifecycleFingerprint) {
+      if (!isSpecificLifecycle && Boolean(result.cancellation_hold) !== <?= $activeCancellation ? 'true' : 'false' ?>) { window.location.reload(); return; }
+      if (!isSpecificLifecycle && result.lifecycle_fingerprint !== initialLifecycleFingerprint) {
         window.location.reload(); return;
       }
-      if (result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) { window.location.reload(); return; }
-      if (typeof result.travel_can_start === 'boolean' && result.travel_can_start !== <?= json_encode($initialTravelCanStart) ?>) {
+      if (!isSpecificLifecycle && result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) { window.location.reload(); return; }
+      if (!isSpecificLifecycle && typeof result.travel_can_start === 'boolean' && result.travel_can_start !== <?= json_encode($initialTravelCanStart) ?>) {
         window.location.reload(); return;
       }
-      if (result.status && result.status !== <?= json_encode($activeJob['status'] ?? '') ?>) {
+      if (!isSpecificLifecycle && result.status && result.status !== <?= json_encode($activeJob['status'] ?? '') ?>) {
         window.location.reload();
         return;
       }
-      if (bookingRefreshStatus) bookingRefreshStatus.textContent = '';
+      if (isSpecificLifecycle && result.status_label) {
+        const statusText = document.getElementById('activeJobStatusText');
+        if (statusText) statusText.textContent = result.status_label;
+      }
+      if (!lifecycleChanged && bookingRefreshMessage?.textContent.startsWith('Could not refresh')) bookingRefreshMessage.textContent = '';
     } catch (error) {
       if (bookingStatusStopped || generation !== bookingStatusGeneration) return;
       bookingStatusFailures = Math.min(bookingStatusFailures + 1, 6);
       if (bookingRefreshStatus) {
-        bookingRefreshStatus.textContent = 'Could not refresh booking status; retrying automatically. Updates may be delayed.';
+        if (bookingRefreshMessage) bookingRefreshMessage.textContent = 'Could not refresh booking status; retrying automatically. Updates may be delayed.';
       }
     } finally {
       clearTimeout(timeout); bookingStatusInFlight = false; bookingStatusController = null;
@@ -1998,13 +2043,14 @@ if (activeJobId > 0) {
       }
     }
   }
-  bookingStatusTimer = setTimeout(refreshActiveBookingStatus, bookingStatusIntervalMs);
+  if (!lifecycleStatusViaGps) bookingStatusTimer = setTimeout(refreshActiveBookingStatus, bookingStatusIntervalMs);
   window.addEventListener('pagehide', () => {
     bookingStatusStopped = true; bookingStatusGeneration++; bookingStatusController?.abort();
     if (bookingStatusTimer !== null) clearTimeout(bookingStatusTimer);
   }, { once: true });
   function resumeBookingStatus() {
     if (bookingStatusStopped) return;
+    if (lifecycleStatusViaGps) return;
     bookingStatusGeneration++; clearTimeout(bookingStatusTimer); bookingStatusController?.abort();
     bookingStatusFailures = 0;
     if (!document.hidden && navigator.onLine !== false) bookingStatusTimer = setTimeout(refreshActiveBookingStatus, 0);
@@ -2222,11 +2268,15 @@ document.getElementById('toggleAvailabilityForm')?.addEventListener('submit', as
       if (dot) dot.style.background = isOnline ? 'var(--color-secondary)' : 'var(--text-muted)';
       SwalToast.fire({ icon: 'success', title: data.message });
     } else {
-      SwalToast.fire({ icon: 'error', title: data.message || 'Could not update availability' });
+      SwalToast.fire({ icon: 'error', title: data.message || 'Unable to save changes. Check your connection and try again.' });
       btn.textContent = inputVal.value === '0' ? 'Go Offline' : 'Go Online';
     }
   } catch (err) {
-    form.submit();
+    SwalToast.fire({
+      icon: 'error',
+      title: 'Unable to save changes. Check your connection and try again.',
+      action: { label: 'Retry', onClick: () => form.requestSubmit() },
+    });
   } finally {
     if (btn) btn.disabled = false;
   }

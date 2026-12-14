@@ -153,11 +153,11 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                 break;
             case 'start_travel':
                 $travelSvc->depart($bookingId);
-                flash('success', 'Authorized departure recorded. Live travel tracking is active.');
+                flash('info', 'On-the-way status shared with customer.');
                 break;
             case 'cancel':
                 $travelSvc->cancelBeforeDeparture($bookingId, (string)($_POST['reason'] ?? ''));
-                flash('success', 'Booking cancelled before departure.');
+                flash('warning', 'Booking cancelled. Completed days remain preserved.');
                 break;
             case 'emergency_withdraw':
                 $travelSvc->emergencyWithdraw($bookingId, (string)($_POST['reason'] ?? ''));
@@ -190,7 +190,7 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                 break;
             case 'start':
                 $travelSvc->startWork($bookingId);
-                flash('success', 'Work started on the agreed quotation services.');
+                flash('success', 'Day 1 session started.');
                 break;
             case 'start_session':
                 $sessionNumber = filter_var($_POST['session_number'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 7]]);
@@ -198,15 +198,20 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                     throw new InvalidArgumentException('Choose a valid daily session.');
                 }
                 (new MultiDayBookingSessionService($pdo, $userId, $role))->startSession((int)$bookingId, (int)$sessionNumber);
-                flash('success', 'Day ' . (int)$sessionNumber . ' session started.');
+                flash('success', (int)$sessionNumber === 1 ? 'Day 1 session started.' : 'Day ' . (int)$sessionNumber . ' session started.');
                 break;
             case 'complete_session':
                 $sessionNumber = filter_var($_POST['session_number'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1, 'max_range' => 7]]);
                 if ($sessionNumber === false || (isset($_POST['worker_notes']) && !is_string($_POST['worker_notes']))) {
                     throw new InvalidArgumentException('Provide a valid daily session and completion note.');
                 }
-                (new MultiDayBookingSessionService($pdo, $userId, $role))->completeSession((int)$bookingId, (int)$sessionNumber, (string)($_POST['worker_notes'] ?? ''));
-                flash('success', 'Day ' . (int)$sessionNumber . ' session completed.');
+                $sessionResult = (new MultiDayBookingSessionService($pdo, $userId, $role))->completeSession((int)$bookingId, (int)$sessionNumber, (string)($_POST['worker_notes'] ?? ''));
+                if (trim((string)($_POST['worker_notes'] ?? '')) !== '') queueToast('success', 'Session work note saved.');
+                if ($sessionResult === 'completed') {
+                    flash('success', 'Final day completed. Project marked as complete.');
+                } else {
+                    flash('success', 'Day ' . (int)$sessionNumber . ' completed. Day ' . ((int)$sessionNumber + 1) . ' is now unlocked.');
+                }
                 break;
             case 'submit_completion_report':
                 $rawOutcomes = is_array($_POST['service_outcomes'] ?? null) ? $_POST['service_outcomes'] : [];
@@ -272,7 +277,7 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                 break;
             case 'submit_specific_review':
                 $rev = (new SpecificQuoteReviewService($pdo))->submitOrEditReview($bookingId, $_POST['rating'] ?? null, $_POST['comment'] ?? '');
-                flash('success', (int)$rev['is_published'] === 1 ? 'Both reviews are now published and visible.' : 'Your review was saved privately until the counterparty submits or the 7-day deadline expires.');
+                flash('success', (int)$rev['is_published'] === 1 ? 'Thank you! Your review has been posted.' : 'Your review was saved privately until the counterparty submits or the 7-day deadline expires.');
                 break;
             case 'escalate_pending_ack':
                 phase5dEscalate($pdo, $bookingId, $userId, $role, (string)($_POST['ack_kind'] ?? ''));
@@ -325,7 +330,12 @@ if (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') {
                 break;
         }
     } catch (Throwable $e) {
-        flash('error', bookingErrorResponse($e, 'action')['message']);
+        $message = bookingErrorResponse($e, 'action')['message'];
+        if ($action === 'start_session' && str_contains(strtolower($e->getMessage()), 'complete all previous days')) {
+            flash('warning', 'Complete the current active day before starting the next session.');
+        } else {
+            flash('error', $message);
+        }
     }
     $redirectTarget = safeAuthRedirect($_POST['redirect_to'] ?? null, $role);
     if ($redirectTarget !== null) {

@@ -91,6 +91,11 @@ function includeReleaseFile(string $relativePath): bool {
     if (str_starts_with($path, 'db/')) {
         return in_array($path, ['db/install.sql', 'db/.htaccess'], true);
     }
+    // Development-only demo seeders can contain reusable credentials and
+    // synthetic records; keep them out of deployable release archives.
+    if (str_starts_with($path, 'database/seeds/')) {
+        return false;
+    }
     if ($path === 'database_schema_and_erd.txt'
         || (str_ends_with($path, '.md') && $path !== 'readme.md')) {
         return false;

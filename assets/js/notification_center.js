@@ -9,7 +9,7 @@
   const escapeHtml = typeof window.escapeHtml === 'function'
     ? window.escapeHtml
     : s => String(s ?? '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
-  const safeUrl = url => { try { const parsed = new URL(url, location.origin); return parsed.origin === location.origin ? parsed.pathname + parsed.search + parsed.hash : '#'; } catch (_) { return '#'; } };
+  const safeUrl = url => { if (typeof url !== 'string' || !url.trim()) return '#'; try { const parsed = new URL(url, location.origin); return parsed.origin === location.origin ? parsed.pathname + parsed.search + parsed.hash : '#'; } catch (_) { return '#'; } };
 
   // Multi-tab / cross-window instant notification badge synchronization
   const syncChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('fixitpro_notif_sync') : null;
@@ -73,14 +73,15 @@
       }
       if (window.FixItToast) {
         const newest = fresh[0];
-        const toast = window.FixItToast.show({ type: 'info', title: newest.title, message: newest.message || '', duration: 8000 });
-        const content = toast.querySelector('.fixit-toast-content'), existing = content?.querySelector?.('.notification-toast-link');
-        const link = existing || document.createElement('a');
-        link.className = 'notification-toast-link';
-        link.href = safeUrl(newest.url);
-        link.textContent = 'Open';
-        link.style.cssText = 'display:inline-block;margin-top:.35rem;text-decoration:underline';
-        if (!existing) content?.appendChild(link);
+        const updateKind = `${newest.title || ''} ${newest.type || ''}`.toLowerCase();
+        const isQuoteOrSessionUpdate = /quote|quotation|session/.test(updateKind);
+        window.FixItToast.show({
+          type: 'info',
+          title: newest.title,
+          message: isQuoteOrSessionUpdate ? 'New update available on your active request.' : (newest.message || ''),
+          duration: 8000,
+          action: { label: 'Open', href: safeUrl(newest.url) },
+        });
       }
     }
   }

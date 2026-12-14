@@ -202,8 +202,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } elseif ($uploadType === 'certification') {
         try {
             $file = $_FILES['certificate'] ?? [];
-            submitWorkerDocument($pdo, (int)$user['id'], 'certification', $_POST, $file);
-            flash('success', 'Trade credential submitted successfully. An administrator will review your certification.');
+            $credentialReused = false;
+            submitWorkerDocument($pdo, (int)$user['id'], 'certification', $_POST, $file, $credentialReused);
+            flash('success', $credentialReused
+                ? 'This certificate was already in My Credentials. We reused the existing submission.'
+                : 'Trade credential submitted successfully. It is awaiting administrator review.');
             redirect('/worker/profile.php?modal=credentials&tab=submissions#skills-services');
         } catch (Throwable $e) {
             $error = $e instanceof DomainException || $e instanceof InvalidArgumentException
@@ -218,7 +221,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $result = saveWorkerProfile($pdo, (int)$user['id'], $_POST, $_FILES);
             if ($result['password_changed']) $_SESSION['auth_credential_stamp'] = $result['credential_stamp'];
             $_SESSION['user_name'] = trim($_POST['name']);
-            flash('success', 'Profile updated successfully.');
+            flash('success', 'Profile changes saved.');
             redirect('/worker/profile.php');
         } catch (Throwable $exception) {
             $error = $exception instanceof DomainException || $exception instanceof InvalidArgumentException
@@ -1154,13 +1157,8 @@ include __DIR__ . '/../includes/header.php';
       <div id="tabPanelUpload" role="tabpanel" aria-labelledby="tabBtnUpload">
         <form id="credentialUploadForm" class="modal-upload-form" method="POST" action="<?= BASE_URL ?>/worker/profile.php" enctype="multipart/form-data" data-loading>
           <div class="modal-form-scroll">
-            <?php if (!empty($success) && (isset($_GET['modal']) && $_GET['modal'] === 'credentials')): ?>
-              <div class="alert alert-success" style="margin-bottom:1rem;display:flex;align-items:center;gap:8px;">
-                <?= svgIcon('checkmark', 16) ?> <?= e($success) ?>
-              </div>
-            <?php endif; ?>
             <?php if (!empty($credentialError)): ?>
-              <div class="alert alert-danger" role="alert" aria-live="polite" style="margin-bottom:1rem;display:flex;align-items:center;gap:8px;">
+              <div id="credentialUploadError" class="alert alert-danger" role="alert" aria-live="assertive" tabindex="-1" style="margin-bottom:1rem;display:flex;align-items:center;gap:8px;">
                 <?= svgIcon('alert', 16) ?> <?= e($credentialError) ?>
               </div>
             <?php endif; ?>
@@ -1268,6 +1266,11 @@ include __DIR__ . '/../includes/header.php';
 
       <!-- Submissions Tab Panel -->
       <div id="tabPanelSubmissions" role="tabpanel" aria-labelledby="tabBtnSubmissions" hidden>
+        <?php if (!empty($success) && ($_GET['modal'] ?? '') === 'credentials'): ?>
+          <div class="alert alert-success" role="status" aria-live="polite" style="margin-bottom:1rem;display:flex;align-items:center;gap:8px;">
+            <?= svgIcon('checkmark', 16) ?> <?= e($success) ?>
+          </div>
+        <?php endif; ?>
         <?php if (empty($allCertifications)): ?>
           <div style="text-align:center;padding:2rem 1rem;color:var(--text-muted);">
             <?= svgIcon('shield', 32) ?>
@@ -1450,6 +1453,13 @@ document.addEventListener('DOMContentLoaded', function() {
     } else if (tabParam === 'upload' || autoOpenError) {
       switchCredentialsTab('upload');
     }
+  }
+  if (autoOpenError) {
+    requestAnimationFrame(() => {
+      const errorNotice = document.getElementById('credentialUploadError');
+      errorNotice?.focus();
+      errorNotice?.scrollIntoView({ block: 'nearest' });
+    });
   }
 
   // Validate file size on client before delegated data-loading guard locks the button

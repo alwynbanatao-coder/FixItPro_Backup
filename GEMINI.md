@@ -26,7 +26,7 @@ Follow `DESIGN.md`, `assets/css/stitch_foundation.css`, and `.agent/rules/fixitp
 
 5. **Preservation & Verification:**
    - Never alter PHP `$_POST` field `name` attributes, DOM `id`s, `data-*` JS hooks, or release-filter assertions.
-   - After edits, run `php -l` on modified `.php` files, `node --check` on modified `.js` files, and `php tests/test_release_filter.php` (all 506 checks must pass).
+   - After edits, run `php -l` on modified `.php` files, `node --check` on modified `.js` files, and `php tests/test_release_filter.php` (all release-filter checks must pass).
 
 6. **Motion, Live Tracking & Mobile Responsiveness:**
    - Use GPU-composited `transform`/`opacity` animations (`--motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1)`, `200ms` fine-pointer card lift, `scale(0.98)` pill press, `240ms` fade-and-rise with `40ms` stagger, crisp `2px` `#059669`/`#EA580C` pulse rings) with full `@media (prefers-reduced-motion: reduce)` disablement (including `.fx-route-line`).

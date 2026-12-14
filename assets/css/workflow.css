@@ -1499,6 +1499,167 @@ dialog.dialog-is-closing::backdrop {
   border-radius: 16px;
   background: var(--bg-card);
 }
+
+/* Reviews: calm, consistent rating and profile surfaces for both roles. */
+.review-content.review-content--premium { width: min(100%, 760px); margin-inline: auto; }
+.review-content--premium .review-booking-summary {
+  display: grid;
+  grid-template-columns: 48px minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-card);
+}
+.review-booking-summary__icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--color-primary-subtle);
+  color: var(--color-primary-text);
+}
+.review-booking-summary__content { min-width: 0; }
+.review-booking-summary__label,
+.review-booking-summary__content p { margin: 0; color: var(--text-secondary); font-size: .875rem; }
+.review-booking-summary__label { margin-bottom: .2rem; font-size: .75rem; font-variant-numeric: tabular-nums; }
+.review-booking-summary__content h2 { margin: 0 0 .25rem; color: var(--text-primary); font-size: 1.125rem; }
+.review-booking-summary__content strong { color: var(--text-primary); }
+.review-form-card { padding: clamp(1rem, 3vw, 1.75rem); }
+.review-form-intro { margin-bottom: 1.25rem; }
+.review-form-intro h2 { margin: 0 0 .3rem; color: var(--text-primary); font-size: 1.25rem; }
+.review-form-intro p { max-width: 58ch; margin: 0; color: var(--text-secondary); font-size: .9rem; line-height: 1.55; }
+.review-form-card .review-rating-group {
+  margin: 0;
+  padding: .9rem 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.review-form-card .review-rating-group legend { margin-bottom: .2rem; color: var(--text-primary); font-size: .95rem; font-weight: 650; }
+.review-form-card .review-rating-group .form-text { margin: 0 0 .6rem; color: var(--text-secondary); font-size: .8125rem; }
+.review-form-card .review-rating-group .star-row { justify-content: flex-start; gap: .35rem; }
+.review-form-card .review-rating-group .star-label {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+.review-form-card .review-rating-group .star-label:has(input:checked) { border-color: var(--color-warning); background: var(--bg-card-hover); color: var(--color-warning); }
+.review-form-card .review-rating-group .star-label:has(input:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.review-form-card .form-group { margin-top: 1.25rem; }
+.review-form-card .form-group label { color: var(--text-primary); font-size: .9rem; font-weight: 650; }
+.review-form-card textarea { min-height: 96px; }
+.review-overall-summary {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: .25rem 1rem;
+  margin: 1.1rem 0;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-secondary);
+}
+.review-overall-summary__copy { display: grid; gap: .15rem; }
+.review-overall-summary__copy > span { color: var(--text-primary); font-size: .95rem; font-weight: 700; }
+.review-overall-summary__copy small { color: var(--text-secondary); font-size: .78rem; }
+.review-overall-summary__score { display: flex; align-items: center; gap: .5rem; }
+.review-overall-summary__score #overallStarsDisplay { display: inline-flex; gap: 1px; color: var(--color-warning); }
+.review-overall-summary__score #overallValue { color: var(--text-primary); font-size: 1.35rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.review-overall-summary__label { grid-column: 1 / -1; color: var(--text-secondary); font-size: .8rem; }
+.review-submit-row { display: flex; justify-content: flex-end; margin-top: 1rem; }
+.review-submit-row #submitBtn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; width: auto; min-width: 190px; min-height: 46px; }
+.review-submit-row #submitBtn:disabled { cursor: not-allowed; opacity: .55; }
+.review-embedded .review-content--premium { width: 100%; }
+.review-embedded .review-form-card { padding: .9rem; }
+.review-embedded .review-submit-row #submitBtn { width: 100%; }
+
+.worker-customer-profile-header { margin-bottom: 1.25rem; }
+.worker-customer-profile-header > div { display: grid; justify-items: start; gap: .45rem; }
+.worker-customer-profile-header h1 { margin: .25rem 0 0; color: var(--text-primary); }
+.worker-customer-profile-header p { margin: 0; color: var(--text-secondary); }
+.worker-customer-profile { display: grid; gap: 1.5rem; width: min(100%, 920px); margin-inline: auto; }
+.worker-customer-profile-summary {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) minmax(180px, auto);
+  align-items: center;
+  gap: 1rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--bg-card);
+}
+.worker-customer-profile-avatar { display: grid; width: 64px; height: 64px; place-items: center; border: 1px solid var(--border); border-radius: 18px; background: var(--bg-secondary); color: var(--text-primary); font-size: 1.5rem; font-weight: 700; }
+.worker-customer-profile-identity { min-width: 0; }
+.worker-customer-profile-identity h2 { margin: 0 0 .2rem; color: var(--text-primary); font-size: 1.25rem; overflow-wrap: anywhere; }
+.worker-customer-profile-identity > p:last-child { margin: 0; color: var(--text-secondary); font-size: .85rem; }
+.worker-customer-profile-score { display: grid; gap: .15rem; justify-items: end; padding-left: 1rem; border-left: 1px solid var(--border); }
+.worker-customer-profile-score__value { display: flex; align-items: center; gap: .35rem; color: var(--color-warning); }
+.worker-customer-profile-score__value strong { color: var(--text-primary); font-size: 1.45rem; font-variant-numeric: tabular-nums; }
+.worker-customer-profile-score__value span { color: var(--text-secondary); font-size: .78rem; }
+.worker-customer-profile-score > p { margin: 0; color: var(--text-secondary); font-size: .78rem; text-align: right; }
+.worker-customer-profile-score__new { color: var(--text-primary); font-size: .95rem; }
+.worker-customer-profile-reviews { display: grid; gap: .85rem; }
+.worker-customer-profile-section-heading { display: flex; align-items: center; gap: .55rem; }
+.worker-customer-profile-section-heading h2 { margin: 0; color: var(--text-primary); font-size: 1.125rem; }
+.worker-customer-profile-section-heading > span { display: grid; min-width: 26px; height: 26px; place-items: center; padding-inline: .35rem; border: 1px solid var(--border); border-radius: 9999px; color: var(--text-secondary); font-size: .75rem; font-variant-numeric: tabular-nums; }
+.worker-customer-review-list { display: grid; gap: .75rem; }
+.worker-customer-review-item { display: grid; gap: .45rem; padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
+.worker-customer-review-item__meta { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.worker-customer-review-item__meta > div { display: flex; align-items: center; gap: .45rem; }
+.worker-customer-review-item__meta > div strong { display: inline-flex; }
+.worker-customer-review-item__meta > div > span { color: var(--text-secondary); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.worker-customer-review-item__meta time { color: var(--text-secondary); font-size: .78rem; font-variant-numeric: tabular-nums; }
+.worker-customer-review-item__service { margin: 0; color: var(--text-primary); font-size: .85rem; font-weight: 650; }
+.worker-customer-review-item__comment { margin: 0; color: var(--text-secondary); line-height: 1.55; overflow-wrap: anywhere; }
+.worker-customer-review-item__comment.is-empty { font-size: .85rem; }
+.worker-customer-profile-empty { padding: 1.25rem; border: 1px solid var(--border); border-radius: 14px; background: var(--bg-card); }
+.worker-customer-profile-empty h2,
+.worker-customer-profile-empty h3 { margin: 0 0 .35rem; color: var(--text-primary); font-size: 1rem; }
+.worker-customer-profile-empty p { margin: 0; color: var(--text-secondary); line-height: 1.5; }
+.worker-customer-profile-note { margin: 0; color: var(--text-secondary); font-size: .78rem; line-height: 1.5; }
+.worker-customer-profile-link { color: var(--color-primary-text); text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px; }
+.worker-customer-profile-link:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 3px; border-radius: 3px; }
+@media (hover: hover) and (pointer: fine) {
+  .worker-customer-profile-link:hover { text-decoration-color: currentColor; }
+}
+.worker-customer-review-form > .worker-customer-review-form__body {
+  width: min(22rem, calc(100vw - 2rem));
+  padding: 1rem;
+  border-radius: 16px;
+  box-shadow: var(--shadow-lg);
+}
+.worker-customer-review-form > .worker-customer-review-form__body label { gap: .4rem; color: var(--text-primary); font-size: .8125rem; }
+.worker-customer-review-form > .worker-customer-review-form__body .form-control { min-height: 44px; }
+.worker-customer-review-form > .worker-customer-review-form__body textarea.form-control { min-height: 84px; }
+.worker-customer-review-form .worker-review-rating { margin: 0; padding: 0; border: 0; }
+.worker-customer-review-form .worker-review-rating legend { margin-bottom: .2rem; color: var(--text-primary); font-size: .875rem; font-weight: 650; }
+.worker-customer-review-form .worker-review-rating .form-text { margin: 0 0 .45rem; color: var(--text-secondary); font-size: .75rem; line-height: 1.4; }
+.worker-customer-review-form .worker-review-rating .star-row { display: flex; align-items: center; gap: .35rem; }
+.worker-customer-review-form .worker-review-rating .star-label { position: relative; display: grid; width: 40px; height: 40px; min-width: 40px; min-height: 40px; place-items: center; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-secondary); color: var(--text-secondary); cursor: pointer; }
+.worker-customer-review-form .worker-review-rating .star-label input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; }
+.worker-customer-review-form .worker-review-rating .star-label:has(input:checked) { border-color: var(--color-warning); background: var(--bg-card-hover); color: var(--color-warning); }
+.worker-customer-review-form .worker-review-rating .star-label:has(input:focus-visible) { outline: 2px solid var(--color-primary); outline-offset: 2px; }
+.worker-customer-review-form .worker-review-optional { color: var(--text-secondary); font-size: .75rem; font-weight: 500; }
+.history-worker-review__content { gap: .5rem; padding: .8rem .9rem; border-radius: 12px; }
+@media (max-width: 640px) {
+  .review-content--premium .review-booking-summary { grid-template-columns: 40px minmax(0, 1fr); gap: .75rem; padding: .9rem; }
+  .review-booking-summary__icon { width: 40px; height: 40px; }
+  .review-form-card { padding: 1rem; }
+  .review-overall-summary { grid-template-columns: 1fr; }
+  .review-overall-summary__label { grid-column: auto; }
+  .review-submit-row #submitBtn { width: 100%; }
+  .worker-customer-profile-summary { grid-template-columns: 48px minmax(0, 1fr); gap: .75rem; }
+  .worker-customer-profile-avatar { width: 48px; height: 48px; border-radius: 14px; font-size: 1.2rem; }
+  .worker-customer-profile-score { grid-column: 1 / -1; justify-items: start; padding: .75rem 0 0; border-top: 1px solid var(--border); border-left: 0; }
+  .worker-customer-profile-score > p { text-align: left; }
+  .worker-customer-review-item__meta { align-items: flex-start; flex-direction: column; gap: .25rem; }
+  .worker-customer-review-form > .worker-customer-review-form__body { position: fixed; top: auto; right: 1rem; bottom: calc(5.75rem + env(safe-area-inset-bottom, 0px)); left: 1rem; width: auto; }
+}
 .card.specific-travel-card,
 .card.specific-quote-lifecycle-card {
   border: 1px solid var(--border);

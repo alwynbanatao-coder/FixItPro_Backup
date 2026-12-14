@@ -108,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action']) && $_POST['
         $saveDay->execute([$lockedProfileId, $day, $isWorking ? 1 : 0, $start . ':00', $end . ':00']);
       }
       $pdo->commit();
-      flash('success', 'Your weekly working hours were updated.');
+      flash('success', 'Availability schedule updated.');
     } catch (DomainException $exception) {
       if ($pdo->inTransaction()) $pdo->rollBack();
       flash('error', $exception->getMessage());
@@ -140,7 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['
             $delete = $pdo->prepare('DELETE FROM worker_schedule_exceptions WHERE id=? AND worker_id=?');
             $delete->execute([$exceptionId, $profileId]);
             if ($delete->rowCount() !== 1) throw new DomainException('Unavailable period was not found or has already changed.');
-            flash('success', 'Unavailable period removed.');
+            flash('success', 'Availability schedule updated.');
         } else {
             $parseLocal = static function ($value, string $label): DateTimeImmutable {
                 if (!is_string($value)) throw new InvalidArgumentException("Enter a valid $label.");
@@ -185,7 +185,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', ['
             }
             $pdo->prepare('INSERT INTO worker_schedule_exceptions (worker_id,unavailable_from,unavailable_until,reason) VALUES (?,?,?,?)')
                 ->execute([$profileId, $start, $end, $reason]);
-            flash('success', 'Unavailable period saved. New appointment suggestions will avoid this time.');
+            flash('success', 'Availability schedule updated.');
         }
         $pdo->commit();
     } catch (DomainException | InvalidArgumentException $exception) {

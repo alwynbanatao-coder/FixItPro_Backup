@@ -38,6 +38,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
             throw new DomainException('The cancellation policy could not be verified. Please refresh and try again.', 503);
         }
         $createdBid = (new QuotationRequestService($pdo))->create($_POST, $_FILES);
+        flash('success', 'Quotation request sent to worker.');
         $targetUrl = BASE_URL . '/quotation_requests.php?id=' . $createdBid;
         if ($wantsJson) {
             header('Content-Type: application/json; charset=utf-8');
@@ -269,6 +270,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
           </div>
         </div>
       </div>
+      <p class="guided-field-hint" id="discoveryScheduleFilterHelp">These date and time filters narrow the worker list. Set your actual scheduling preference in the next step. A time is reserved only after you accept the worker’s quotation.</p>
 
       <!-- Selection Summary Line -->
       <div class="discover-selection-strip">
@@ -454,7 +456,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
                 <header class="schedule-picker-header">
                   <div>
                     <h2 id="schedulePickerTitle">Choose your schedule</h2>
-                    <p id="schedulePickerDescription">Set a preferred date or daily shifts. Availability is confirmed before you send a request.</p>
+                    <p id="schedulePickerDescription">Set a preferred date or daily shifts. We check worker availability before you send the request; the time is reserved only after you accept the quotation.</p>
                   </div>
                   <button type="button" class="btn btn-ghost btn-sm schedule-picker-close" id="schedulePickerClose" aria-label="Close schedule picker">
                     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -637,6 +639,10 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
 
     <!-- STEP 3: REVIEW & SUBMIT -->
     <section class="card guided-step-pane" id="guidedPane3" style="padding:1.25rem;" aria-labelledby="guidedPane3Title">
+      <div class="fx-step-guide-bar" role="note">
+        <span class="fx-step-guide-badge"><?= svgIcon('info', 14) ?> Step 3 of 3</span>
+        <span>Review every detail before sending. This requests a quotation; it does not reserve your schedule or authorize payment.</span>
+      </div>
       <div style="margin-bottom:1rem;">
         <h2 id="guidedPane3Title" class="guided-pane-title">Review and request quotation</h2>
         <p class="guided-pane-subtitle">Check the details the worker will receive before you send your request.</p>
@@ -644,21 +650,25 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
 
       <div class="guided-review-grid">
         <div class="guided-review-box">
-          <h3>Selected Services</h3>
+          <div class="guided-review-heading"><h3>Selected Services</h3><button type="button" class="fx-choice-edit-link" data-review-edit="services">Edit services</button></div>
           <div id="step3ReviewServices"></div>
         </div>
         <div class="guided-review-box">
-          <h3>Selected Worker</h3>
+          <div class="guided-review-heading"><h3>Selected Worker</h3><button type="button" class="fx-choice-edit-link" data-review-edit="worker">Change worker</button></div>
           <div id="step3ReviewWorker"></div>
         </div>
         <div class="guided-review-box">
-          <h3>Schedule &amp; Destination</h3>
+          <div class="guided-review-heading"><h3>Schedule</h3><button type="button" class="fx-choice-edit-link" data-review-edit="schedule">Edit schedule</button></div>
           <div id="step3ReviewSchedule"></div>
+        </div>
+        <div class="guided-review-box">
+          <div class="guided-review-heading"><h3>Destination &amp; Recipient</h3><button type="button" class="fx-choice-edit-link" data-review-edit="destination">Edit destination</button></div>
+          <div id="step3ReviewDestination"></div>
         </div>
       </div>
 
       <div class="guided-review-box" style="margin-bottom:1rem;">
-        <h3>Job Description</h3>
+        <div class="guided-review-heading"><h3>Job Details</h3><button type="button" class="fx-choice-edit-link" data-review-edit="details">Edit details</button></div>
         <p id="step3ReviewNotes" style="margin:0;font-size:.9rem;color:var(--text-primary);"></p>
         <p id="step3ReviewPhoto" style="margin:.45rem 0 0;font-size:.84rem;color:var(--text-secondary);" hidden></p>
       </div>

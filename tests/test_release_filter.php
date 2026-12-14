@@ -57,6 +57,7 @@ $disallowed = [
     'dist/release.zip', 'nested/dist/a.php', 'fixitpro-release-20261102.manifest.txt',
     'release.zip', 'release.7z', 'backup.tar.gz', 'dump.sql', 'dump.sql.gz',
     'db/demo_seed.sql', 'db/migration_phase2_pricing.sql', 'db/snapshot.json',
+    'database/seeds/seed_bacolod_dss_workers.php',
     'database_schema_and_erd.txt', 'backups/before.php', 'backup/data.json',
     'database.dump', 'local.sqlite3', 'local.db', 'test_env.php',
     'storage/mail.json', 'storage/private/customer.pdf',

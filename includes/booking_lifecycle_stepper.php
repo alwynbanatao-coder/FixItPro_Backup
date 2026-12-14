@@ -153,7 +153,7 @@ if (!function_exists('renderBookingLifecycleStepper')) {
             }
         }
 
-        $html = '<div class="fx-lifecycle-shell" role="region" aria-label="Booking lifecycle progress">';
+        $html = '<div class="fx-lifecycle-shell" role="region" aria-label="Booking lifecycle progress" aria-live="polite" aria-atomic="true">';
         $html .= '<div class="fx-turn-banner is-' . e($turnState) . '">';
         $html .= '<div class="fx-turn-copy">';
         $html .= '<span class="fx-turn-pill is-' . e($turnState) . '">' . e($turnLabel) . '</span>';

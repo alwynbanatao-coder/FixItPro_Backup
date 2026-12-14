@@ -68,6 +68,20 @@ final class QuotationRequestService {
         if(!preg_match('/\A[1-9][0-9]{0,6}\z/D',$quantity))throw new DomainException('Quantity for '.$unit.' must be a positive whole number.');
         return $quantity.'.000';
     }
+    private static function storedQuantityForInput($value,string $unit):string {
+        if(!is_string($value)&&!is_int($value))throw new DomainException('Stored quantity for '.$unit.' is invalid.');
+        $quantity=(string)$value;
+        if(preg_match('/\A([1-9][0-9]{0,6})\.0+\z/D',$quantity,$matches))return $matches[1];
+        if(preg_match('/\A[1-9][0-9]{0,6}\z/D',$quantity))return $quantity;
+        throw new DomainException('Stored quantity for '.$unit.' must be a positive whole number.');
+    }
+    private static function storedAmountForInput($value):string {
+        if(!is_string($value)&&!is_int($value))throw new DomainException('Stored quotation amount is invalid.');
+        $amount=(string)$value;
+        if(preg_match('/\A(0|[1-9][0-9]{0,9})\.0+\z/D',$amount,$matches))return $matches[1];
+        if(preg_match('/\A(?:0|[1-9][0-9]{0,9})\z/D',$amount))return $amount;
+        throw new DomainException('Stored quotation amount must be a whole number.');
+    }
     private static function wholeAmount($value):string {
         if(!is_string($value)&&!is_int($value))throw new DomainException('Enter a whole-number amount.');
         $amount=(string)$value;
@@ -490,7 +504,7 @@ final class QuotationRequestService {
             }
             $labor=$in['labor']??null;$quantities=$in['quantities']??[];if(!is_array($labor)||count($labor)!==count($ids)||!is_array($quantities))throw new DomainException('Provide one labor line and confirmed quantity for every requested service.');
             $lines=[];$serviceSnapshots=[];
-            foreach($services as $s){$sid=(int)$s['service_id'];if(!array_key_exists($sid,$labor))throw new DomainException('Missing requested labor service.');$s['enforce_discrete_quantity']=(int)$s['current_bookable']===1&&strcasecmp((string)$s['quantity_unit'],(string)$s['current_quantity_unit'])===0;$built=$this->laborLine($s,(string)$s['quantity'],$quantities[$sid]??$s['quantity'],$labor[$sid]);$scopeReview=self::mergeScopeScreens($scopeReview,$this->screenDescriptionForCategories([(int)$s['category_id']],(string)$built['service']['scope_note']));$serviceSnapshots[]=$built['service'];$lines[]=$built['line'];}
+            foreach($services as $s){$sid=(int)$s['service_id'];if(!array_key_exists($sid,$labor))throw new DomainException('Missing requested labor service.');$s['enforce_discrete_quantity']=(int)$s['current_bookable']===1&&strcasecmp((string)$s['quantity_unit'],(string)$s['current_quantity_unit'])===0;$confirmedQuantity=array_key_exists($sid,$quantities)?$quantities[$sid]:self::storedQuantityForInput($s['quantity'],(string)$s['quantity_unit']);$built=$this->laborLine($s,(string)$s['quantity'],$confirmedQuantity,$labor[$sid]);$scopeReview=self::mergeScopeScreens($scopeReview,$this->screenDescriptionForCategories([(int)$s['category_id']],(string)$built['service']['scope_note']));$serviceSnapshots[]=$built['service'];$lines[]=$built['line'];}
             $materials=$in['materials']??[];if(!is_array($materials)||count($materials)>100)throw new DomainException('Invalid material list.');$seen=[];
             foreach($materials as $material){if(!is_array($material))throw new DomainException('Invalid material item.');$sid=filter_var($material['service_id']??null,FILTER_VALIDATE_INT);if(!in_array($sid,$ids,true))throw new DomainException('Material service was not requested.');
                 $name=self::materialName($material['description']??null);$identity=mb_strtolower(preg_replace('/\s+/u',' ',$name));if(isset($seen[$identity]))throw new DomainException('Combine duplicate materials into one quantity, including materials shared across services.');$seen[$identity]=true;
@@ -608,7 +622,7 @@ final class QuotationRequestService {
             $scopeReview=$this->screenDescriptionForCategories(array_column($servicesMeta,'category_id'),(string)($b['notes']??'').' '.$revisionNote);
             $labor=$in['labor']??null;if(!is_array($labor)||count($labor)!==count($ids))throw new DomainException('Provide exactly one labor charge for every service in the revision.');
             $lines=[];$serviceSnapshots=[];
-            foreach($servicesMeta as $sid=>$s){if(!array_key_exists($sid,$labor))throw new DomainException('Missing requested labor service.');$built=$this->laborLine($s,$s['requested_quantity'],$s['quantity'],$labor[$sid]);$scopeReview=self::mergeScopeScreens($scopeReview,$this->screenDescriptionForCategories([(int)$s['category_id']],(string)$built['service']['scope_note']));$serviceSnapshots[]=$built['service'];$lines[]=$built['line'];}
+            foreach($servicesMeta as $sid=>$s){if(!array_key_exists($sid,$labor))throw new DomainException('Missing requested labor service.');$confirmedQuantity=self::storedQuantityForInput($s['quantity'],(string)$s['quantity_unit']);$built=$this->laborLine($s,$s['requested_quantity'],$confirmedQuantity,$labor[$sid]);$scopeReview=self::mergeScopeScreens($scopeReview,$this->screenDescriptionForCategories([(int)$s['category_id']],(string)$built['service']['scope_note']));$serviceSnapshots[]=$built['service'];$lines[]=$built['line'];}
             $materials=$in['materials']??[];if(!is_array($materials)||count($materials)>100)throw new DomainException('Invalid material list.');$seen=[];
             foreach($materials as $material){if(!is_array($material))throw new DomainException('Invalid material item.');$sid=filter_var($material['service_id']??null,FILTER_VALIDATE_INT);if(!in_array($sid,$ids,true))throw new DomainException('Material service was not included in the revision.');
                 $name=self::materialName($material['description']??null);$identity=mb_strtolower(preg_replace('/\s+/u',' ',$name));if(isset($seen[$identity]))throw new DomainException('Combine duplicate materials into one quantity, including materials shared across services.');$seen[$identity]=true;
@@ -743,7 +757,9 @@ final class QuotationRequestService {
                         $rangeStmt->execute([$sid]);$range=$rangeStmt->fetch();if(!$range)throw new DomainException('Service Price Range is unavailable.');
                         $service=array_merge($service,$range);
                         $service['quantity_ceiling']=$approvedQuantityCeilings[$sid]??null;
-                        $this->laborLine($service,(string)($service['requested_quantity']??$service['quantity']),(string)$service['quantity'],['method'=>(string)$item['pricing_method'],'amount'=>(string)$item['unit_amount'],'scope_note'=>(string)($service['scope_note']??'')]);
+                        $confirmedQuantity=self::storedQuantityForInput($service['quantity'],(string)$service['quantity_unit']);
+                        $storedAmount=self::storedAmountForInput($item['unit_amount']);
+                        $this->laborLine($service,(string)($service['requested_quantity']??$service['quantity']),$confirmedQuantity,['method'=>(string)$item['pricing_method'],'amount'=>$storedAmount,'scope_note'=>(string)($service['scope_note']??'')]);
                         $method=(string)$item['pricing_method'];
                         if(!in_array($method,['unit_based','fixed'],true))throw new DomainException('Invalid labor pricing method.');
                         $unit=(string)$service['quantity_unit'];

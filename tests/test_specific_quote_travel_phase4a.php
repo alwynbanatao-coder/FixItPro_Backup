@@ -328,7 +328,7 @@ if (in_array(($argv[1] ?? ''), ['browser_setup', 'browser_scheduling_setup', 'br
                 'pin_confirmed' => '1', 'request_key' => bin2hex(random_bytes(16)),
             ]);
             p4alogin($fx['worker'], 'worker');
-            $qid = $service->offer($bid, ['proposed_at' => $future, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => p4afixedLabor('500.00')]]);
+            $qid = $service->offer($bid, ['proposed_at' => $future, 'duration_minutes' => '60', 'labor' => [$fx['services'][0] => p4afixedLabor('500')]]);
             p4alogin($fx['customer'], 'customer');
             $service->accept($bid, $qid);
             $scheduledAt = ($argv[1] ?? '') === 'browser_scheduling_setup' ? $future : $today;

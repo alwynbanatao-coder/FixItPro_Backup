@@ -139,8 +139,11 @@ header('Cache-Control: no-store, private');
 include __DIR__ . '/../includes/header.php';
 ?>
 
-<?php if ($booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && !$trackingEligible): ?>
-<p id="lifecycleRefreshStatus" class="alert alert-info" role="status" aria-live="polite" hidden style="max-width:760px;margin:.75rem auto;"></p>
+<?php if ($booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+<div id="lifecycleRefreshStatus" class="alert alert-info" role="status" aria-live="polite" hidden style="max-width:900px;margin:.75rem auto;">
+  <span id="lifecycleRefreshMessage"></span>
+  <button type="button" class="btn btn-ghost btn-sm" id="refreshLifecycleActions" hidden>Refresh available actions</button>
+</div>
 <?php endif; ?>
 <div class="page-header tracking-page-header">
   <div>
@@ -154,6 +157,25 @@ include __DIR__ . '/../includes/header.php';
   <a href="<?= e($rebookingUrl) ?>" class="btn btn-primary btn-sm">Rebook these services</a>
   <?php endif; ?>
 </div>
+<?php if ($booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote'): ?>
+<?php
+  $initialCashConfirmed = ($initialPaymentAcknowledgment['status'] ?? '') === PaymentAcknowledgmentService::STATUS_CONFIRMED;
+  $initialCashDisputed = ($initialPaymentAcknowledgment['status'] ?? '') === PaymentAcknowledgmentService::STATUS_DISPUTED;
+?>
+<div id="bookingLifecycleStepper" style="max-width:900px;margin:1.25rem auto 0;">
+  <?= renderBookingLifecycleStepper($booking, ROLE_CUSTOMER, [
+    'readiness_requested' => !empty($specificTravelAuth['readiness_requested_at']) && empty($specificTravelAuth['readiness_confirmed_at']),
+    'safety_confirmed' => !empty($specificTravelAuth['safety_verified_at']),
+    'viewer_safety_confirmed' => !empty($specificTravelAuth['customer_safety_acknowledged_at']),
+    'completion_reported' => ($specificTravelAuth['completion_status'] ?? '') === 'submitted',
+    'completion_disputed' => ($specificTravelAuth['completion_status'] ?? '') === 'disputed',
+    'viewer_cash_confirmed' => $initialCashConfirmed,
+    'both_cash_confirmed' => $initialCashConfirmed,
+    'cash_disputed' => $initialCashDisputed,
+    'review_url' => BASE_URL . '/customer/reviews.php?booking_id=' . (int)$booking['id'],
+  ]) ?>
+</div>
+<?php endif; ?>
 <?php if ($booking): $scheduleBooking=$booking;$bookingSchedule=$bookingScheduleDataById[(int)$booking['id']]??['total_days'=>(int)($booking['total_days']??0),'total_minutes'=>(int)($booking['total_minutes']??0),'sessions'=>[]];include __DIR__ . '/../includes/partials/multiday_schedule.php'; endif; ?>
 
 <?php if ($manualArrivalRequest): ?>
@@ -169,7 +191,7 @@ include __DIR__ . '/../includes/header.php';
     <input type="hidden" name="request_id" value="<?= (int)$manualArrivalRequest['id'] ?>">
     <input type="hidden" name="csrf_token" value="<?= csrf() ?>">
     <input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$bookingId ?>">
-    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-primary' : 'btn-ghost' ?>" data-confirm="<?= $action === 'approve_manual_arrival' ? 'Confirm the worker is physically at your service address?' : 'Decline this request? The worker will be notified.' ?>"><?= e($label) ?></button>
+    <button type="submit" class="btn <?= $action === 'approve_manual_arrival' ? 'btn-success' : 'btn-ghost' ?>" data-confirm="<?= $action === 'approve_manual_arrival' ? 'Confirm the worker is physically at your service address?' : 'Decline this request? The worker will be notified.' ?>"><?= e($label) ?></button>
   </form>
   <?php endforeach; ?>
 </div>
@@ -233,7 +255,7 @@ include __DIR__ . '/../includes/header.php';
         <?php if ($specificTravelAuth['worker_arrival_method'] === 'manual'): ?>
           <p style="margin:0;">Worker requested manual confirmation: <?= e((string)$specificTravelAuth['worker_arrival_reason']) ?>. GPS issue: <?= e((string)$specificTravelAuth['worker_gps_failure']) ?>.</p>
         <?php endif; ?>
-        <button type="submit" class="btn btn-primary btn-sm">Independently confirm physical arrival</button>
+        <button type="submit" class="btn btn-success btn-sm">Independently confirm physical arrival</button>
       </form>
     <?php else: ?>
       <p role="status">Your arrival confirmation is recorded. Waiting for the worker's independent confirmation.</p>
@@ -286,12 +308,6 @@ include __DIR__ . '/../includes/header.php';
   <a href="<?= BASE_URL ?>/customer/<?= BookingPricing::specificQuoteEnabled($pdo) ? 'discover.php' : 'book.php' ?>" class="btn btn-primary">Book a Service</a>
 </div>
 <?php elseif (($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && ($booking['status'] ?? '') === 'arrived'): ?>
-<div style="max-width:760px;margin:1.25rem auto 0;">
-  <?= renderBookingLifecycleStepper($booking, ROLE_CUSTOMER, [
-    'safety_confirmed' => !empty($specificTravelAuth['safety_verified_at']),
-    'viewer_safety_confirmed' => !empty($specificTravelAuth['customer_safety_acknowledged_at']),
-  ]) ?>
-</div>
 <div class="card specific-quote-lifecycle-card specific-quote-lifecycle-card--arrival" style="max-width:760px;margin:.75rem auto 2rem;padding:1.5rem;">
   <h2>Mutual Arrival Verified</h2>
   <p>Both independent confirmations were recorded. Live travel tracking has ended.</p>
@@ -318,7 +334,7 @@ include __DIR__ . '/../includes/header.php';
         <?php if (!empty($booking['recipient_name'])): ?>
           <label><input type="checkbox" name="recipient_checked" value="1" required> I checked with the authorized recipient (<strong><?= e($booking['recipient_name']) ?></strong>) that the service area is safe.</label>
         <?php endif; ?>
-        <button type="submit" class="btn btn-primary btn-sm">Acknowledge On-Site Safety</button>
+        <button type="submit" class="btn btn-success btn-sm">Acknowledge On-Site Safety</button>
       </form>
     <?php elseif (empty($specificTravelAuth['safety_verified_at'])): ?>
       <p role="status" style="margin-bottom:1rem;">Your safety acknowledgment is recorded. Waiting for the worker's independent safety acknowledgment.</p>
@@ -349,19 +365,6 @@ include __DIR__ . '/../includes/header.php';
   $trPayStatus = (string)($trPayment['status'] ?? '');
   $trCashConfirmed = $trPayStatus === PaymentAcknowledgmentService::STATUS_CONFIRMED;
 ?>
-<div style="max-width:760px;margin:1.25rem auto 0;">
-  <?= renderBookingLifecycleStepper($booking, ROLE_CUSTOMER, [
-    'readiness_requested' => !empty($specificTravelAuth['readiness_requested_at']) && empty($specificTravelAuth['readiness_confirmed_at']),
-    'safety_confirmed' => !empty($specificTravelAuth['safety_verified_at']),
-    'viewer_safety_confirmed' => !empty($specificTravelAuth['customer_safety_acknowledged_at']),
-    'completion_reported' => ($specificTravelAuth['completion_status'] ?? '') === 'submitted',
-    'completion_disputed' => ($specificTravelAuth['completion_status'] ?? '') === 'disputed',
-    'viewer_cash_confirmed' => $trCashConfirmed,
-    'both_cash_confirmed' => $trCashConfirmed,
-    'cash_disputed' => $trPayStatus === PaymentAcknowledgmentService::STATUS_DISPUTED,
-    'review_url' => BASE_URL . '/customer/reviews.php?booking_id=' . (int)$booking['id'],
-  ]) ?>
-</div>
 <div class="card specific-quote-lifecycle-card" style="max-width:760px;margin:.75rem auto 2rem;padding:1.5rem;">
   <?php
     $trackingCardTitle = match ($trStatus) {
@@ -396,7 +399,7 @@ include __DIR__ . '/../includes/header.php';
             <span>I confirm that the authorized adult recipient (<strong><?= e($booking['recipient_name']) ?></strong>) is ready at the service location.</span>
           </label>
         <?php endif; ?>
-        <button type="submit" class="btn btn-primary">Confirm Worker Readiness for Departure</button>
+        <button type="submit" class="btn btn-success">Confirm Worker Readiness for Departure</button>
       </form>
       <details class="specific-action-details" style="margin-bottom:1rem;">
         <summary class="btn btn-ghost btn-sm">Withdraw / Not Ready Yet</summary>
@@ -537,7 +540,7 @@ include __DIR__ . '/../includes/header.php';
           <?php if (!empty($booking['recipient_name'])): ?>
             <label><input type="checkbox" name="recipient_checked" value="1" required> I consulted with the authorized recipient (<strong><?= e($booking['recipient_name']) ?></strong>) regarding the completed work.</label>
           <?php endif; ?>
-          <button type="submit" class="btn btn-primary btn-sm">Confirm Itemized Job Completion</button>
+          <button type="submit" class="btn btn-success btn-sm">Confirm Itemized Job Completion</button>
         </form>
         <details class="specific-action-details" style="margin-bottom:1rem;">
           <summary class="btn btn-outline-danger btn-sm">Dispute Completion / Report Defective Work</summary>
@@ -683,7 +686,7 @@ include __DIR__ . '/../includes/header.php';
               <input type="hidden" name="action" value="confirm_payment"><input type="hidden" name="booking_id" value="<?= (int)$booking['id'] ?>">
               <input type="hidden" name="expected_version" value="<?= (int)$custPayment['version'] ?>"><input type="hidden" name="expected_amount" value="<?= e((string)$custPayment['reported_amount']) ?>">
               <input type="hidden" name="csrf_token" value="<?= csrf() ?>"><input type="hidden" name="redirect_to" value="/customer/tracking.php?id=<?= (int)$booking['id'] ?>">
-              <button type="submit" class="btn btn-primary btn-sm">Confirm Worker Received ₱<?= number_format((float)$custPayment['reported_amount'], 2) ?></button>
+              <button type="submit" class="btn btn-success btn-sm">Confirm Worker Received ₱<?= number_format((float)$custPayment['reported_amount'], 2) ?></button>
             </form>
           <?php elseif ($custPayment && ($custPayment['status'] ?? '') === 'confirmed'): ?>
             <div role="status">Cash payment mutually acknowledged: ₱<?= number_format((float)$custPayment['confirmed_amount'], 2) ?>.</div>
@@ -861,6 +864,7 @@ let waitingStatusFailures = 0;
 let waitingStatusController = null;
 let waitingStatusStopped = false;
 const initialTravelSession = <?= json_encode($booking['travel_started_at_ms'] === null ? null : (int)$booking['travel_started_at_ms']) ?>;
+const isSpecificQuoteLifecycle = <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ?>;
 const waitingStatusMessage = document.getElementById('waitingStatus');
 const waitingStatusRetry = document.getElementById('waitingStatusRetry');
 const waitingStatusPoll = async () => {
@@ -886,7 +890,7 @@ const waitingStatusPoll = async () => {
     if (!response.ok || !status.success) throw new Error(status.error || 'Status update failed.');
     waitingStatusFailures = 0;
     waitingStatusMessage.textContent = '';
-    if (status.status !== 'accepted' || status.travel_started_at_ms !== initialTravelSession) {
+    if (!isSpecificQuoteLifecycle && (status.status !== 'accepted' || status.travel_started_at_ms !== initialTravelSession)) {
       location.reload();
       return;
     }
@@ -904,7 +908,7 @@ const waitingStatusPoll = async () => {
     }
   }
 };
-waitingStatusTimer = setTimeout(waitingStatusPoll, 10000);
+if (!isSpecificQuoteLifecycle) waitingStatusTimer = setTimeout(waitingStatusPoll, 10000);
 waitingStatusRetry.addEventListener('click', () => { waitingStatusFailures = 0; waitingStatusPoll(); });
 document.addEventListener('visibilitychange', () => {
   clearTimeout(waitingStatusTimer);
@@ -917,7 +921,7 @@ window.addEventListener('pagehide', () => {
   if (waitingStatusController) waitingStatusController.abort();
 }, { once: true });
 </script>
-<?php elseif (in_array($booking['status'], ['arrived', 'in_progress'], true)): ?>
+<?php elseif (($booking['booking_model'] ?? 'legacy_hourly') !== 'specific_quote' && in_array($booking['status'], ['arrived', 'in_progress'], true)): ?>
 <script>
 let progressPollTimer = null;
 let progressPollInFlight = false;
@@ -925,6 +929,7 @@ let progressPollFailures = 0;
 let progressPollingStopped = false;
 let progressPollController = null;
 const progressBookingId = <?= (int)$bookingId ?>;
+const isSpecificQuoteProgress = <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ?>;
 const progressSteps = { accepted: 1, arrived: 2, in_progress: 3, completed: 4 };
 let displayedProgressStatus = <?= json_encode($booking['status']) ?>;
 
@@ -977,7 +982,7 @@ async function pollProgressStatus() {
     const result = await response.json();
     if (!response.ok || !result.success) throw new Error(result.error || 'Status update failed.');
     progressPollFailures = 0;
-    if (displayedProgressStatus === 'arrived' && result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) {
+    if (!isSpecificQuoteProgress && displayedProgressStatus === 'arrived' && result.arrival_request_state !== <?= json_encode($arrivalRequestState) ?>) {
       location.reload();
       return;
     }
@@ -989,15 +994,15 @@ async function pollProgressStatus() {
         const message = document.getElementById('progressRefreshStatus');
         if (message) message.textContent = 'Booking progress updated: ' + statusNames[result.status] + '.';
       }
-      if (result.status !== 'arrived' && result.status !== 'in_progress' && result.status !== 'completed') {
+      if (!isSpecificQuoteProgress && result.status !== 'arrived' && result.status !== 'in_progress' && result.status !== 'completed') {
         location.reload();
         return;
       }
-      if (result.status === 'completed') {
+      if (!isSpecificQuoteProgress && result.status === 'completed') {
         location.reload();
         return;
       }
-    } else {
+    } else if (!isSpecificQuoteProgress) {
       location.reload();
       return;
     }
@@ -1436,6 +1441,7 @@ window.addEventListener('pagehide', () => {
             <span><?= getCategoryIconSvg($booking['cat_icon'] ?? $booking['cat_name'], 14) ?> <?= e($booking['cat_name']) ?></span>
             <span>•</span>
             <span style="color:var(--color-primary);font-weight:600;">Booking #<?= $bookingId ?></span>
+            <button type="button" class="btn btn-ghost btn-sm" data-copy-reference="<?= $bookingId ?>" aria-label="Copy booking reference">Copy reference</button>
           </div>
         </div>
       </div>
@@ -1829,6 +1835,8 @@ window.FixItCustomerGPS = FixItCustomerTracking.start({
   requestState: <?= json_encode($arrivalRequestState) ?>,
   endpoint: <?= json_encode(BASE_URL . '/api/geofence.php') ?>,
   statusEndpoint: <?= json_encode(BASE_URL . '/api/booking_status.php') ?>,
+  statusIntervalMs: <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' ? 5000 : 15000) ?>,
+  inPlaceLifecycle: <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ?>,
   lifecycleFingerprint: <?= json_encode($initialLifecycleFingerprint) ?>,
   intervalMs: 3000,
   maxAccuracy: <?= MAX_ARRIVAL_ACCURACY_METERS ?>,
@@ -1836,16 +1844,39 @@ window.FixItCustomerGPS = FixItCustomerTracking.start({
   onLocation: setWorkerLocation,
   onState: renderTrackingState,
   onStatus: status => {
+    if (typeof status.lifecycle_html === 'string') {
+      const host = document.getElementById('bookingLifecycleStepper');
+      if (host && host.innerHTML.trim() !== status.lifecycle_html.trim()) {
+        host.innerHTML = status.lifecycle_html;
+        const refreshStatus = document.getElementById('lifecycleRefreshStatus');
+        const refreshMessage = document.getElementById('lifecycleRefreshMessage');
+        const refreshButton = document.getElementById('refreshLifecycleActions');
+        if (refreshMessage) refreshMessage.textContent = 'Booking status updated. Refresh to load the latest available actions.';
+        if (refreshButton) {
+          refreshButton.hidden = false;
+          if (!refreshButton.dataset.bound) {
+            refreshButton.addEventListener('click', () => window.location.reload());
+            refreshButton.dataset.bound = '1';
+          }
+        }
+        if (refreshStatus) refreshStatus.hidden = false;
+      }
+    }
+    if (status.status_label) {
+      const badge = document.getElementById('booking-status-badge');
+      if (badge) { badge.dataset.status = status.display_status || status.status; badge.textContent = status.status_label; }
+    }
     const arrivalStateChanged = status.status === 'arrived'
       || status.worker_arrival_confirmed_at !== <?= json_encode($specificTravelAuth['worker_arrival_confirmed_at'] ?? null) ?>
       || status.customer_arrival_confirmed_at !== <?= json_encode($specificTravelAuth['customer_arrival_confirmed_at'] ?? null) ?>
       || status.arrival_method !== <?= json_encode($booking['arrival_method'] ?? null) ?>
       || status.arrived_at !== <?= json_encode($booking['arrival_verified_at'] ?? null) ?>
       || status.safety_verified_at !== <?= json_encode($specificTravelAuth['safety_verified_at'] ?? null) ?>;
-    if (arrivalStateChanged) { location.reload(); return; }
+    if (arrivalStateChanged && <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') !== 'specific_quote') ?>) { location.reload(); return; }
     const eta = document.getElementById('specificReportedEta');
     if (eta && status.reported_expected_arrival_at) eta.textContent = 'Latest worker-reported arrival: ' + status.reported_expected_arrival_at + '.';
-    if (status.delay_remedy_available && document.querySelector('[data-delay-remedy-pending]')) location.reload();
+    if (status.delay_remedy_available && document.querySelector('[data-delay-remedy-pending]')
+        && <?= json_encode(($booking['booking_model'] ?? 'legacy_hourly') !== 'specific_quote') ?>) location.reload();
   },
   reload: () => location.reload()
 });
@@ -1857,15 +1888,20 @@ window.addEventListener('pagehide',clearWorkerLocation,{once:true});
 <?php if ($booking && ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_quote' && !$trackingEligible): ?>
 <script>
 (() => {
-  const expectedFingerprint = <?= json_encode($initialLifecycleFingerprint) ?>;
+  let expectedFingerprint = <?= json_encode($initialLifecycleFingerprint) ?>;
+  const lifecycleHost = document.getElementById('bookingLifecycleStepper');
   const statusMessage = document.getElementById('lifecycleRefreshStatus');
+  const statusCopy = document.getElementById('lifecycleRefreshMessage');
+  const refreshActions = document.getElementById('refreshLifecycleActions');
+  refreshActions?.addEventListener('click', () => window.location.reload());
   let timer = null;
   let controller = null;
   let inFlight = false;
   let stopped = false;
+  let actionRefreshRequired = false;
 
   const schedulePoll = () => {
-    if (!stopped) timer = setTimeout(pollLifecycle, 10000);
+    if (!stopped && !document.hidden && navigator.onLine !== false) timer = setTimeout(pollLifecycle, 5000);
   };
   const isPaused = () => document.hidden
     || document.activeElement?.matches('input, textarea, select')
@@ -1887,24 +1923,36 @@ window.addEventListener('pagehide',clearWorkerLocation,{once:true});
         signal: controller.signal
       });
       const result = await response.json();
-      if (!response.ok || !result.success || typeof result.lifecycle_fingerprint !== 'string') {
+      if (!response.ok || !result.success || typeof result.lifecycle_fingerprint !== 'string' || typeof result.lifecycle_html !== 'string') {
         throw new Error(result.error || 'Booking status refresh failed.');
       }
-      if (result.lifecycle_fingerprint !== expectedFingerprint) {
+      const fragmentChanged = lifecycleHost && lifecycleHost.innerHTML.trim() !== result.lifecycle_html.trim();
+      if (fragmentChanged) {
         if (isPaused()) {
           if (statusMessage) {
-            statusMessage.textContent = 'Booking updates are ready. Finish editing or close the dialog to refresh.';
+            if (statusCopy) statusCopy.textContent = 'A booking update is ready. Finish editing to see the latest lifecycle status.';
             statusMessage.hidden = false;
           }
           return;
         }
-        window.location.reload();
-        return;
+        lifecycleHost.innerHTML = result.lifecycle_html;
+        actionRefreshRequired = true;
+        if (refreshActions) refreshActions.hidden = false;
+        if (statusCopy) statusCopy.textContent = 'Booking status updated. Refresh to load the latest available actions.';
+        if (statusMessage) statusMessage.hidden = false;
       }
-      if (statusMessage) statusMessage.hidden = true;
+      if (result.lifecycle_fingerprint !== expectedFingerprint) {
+        expectedFingerprint = result.lifecycle_fingerprint;
+        if (statusMessage && !fragmentChanged) {
+          if (statusCopy) statusCopy.textContent = 'Booking details updated.';
+          statusMessage.hidden = false;
+        }
+      } else if (statusMessage && !fragmentChanged && !actionRefreshRequired) {
+        statusMessage.hidden = true;
+      }
     } catch (error) {
       if (!stopped && statusMessage) {
-        statusMessage.textContent = 'Counterparty updates could not be refreshed. Retrying automatically.';
+        if (statusCopy) statusCopy.textContent = 'Counterparty updates could not be refreshed. Retrying automatically.';
         statusMessage.hidden = false;
       }
     } finally {
@@ -1915,7 +1963,7 @@ window.addEventListener('pagehide',clearWorkerLocation,{once:true});
     }
   }
 
-  timer = setTimeout(pollLifecycle, 10000);
+  timer = setTimeout(pollLifecycle, 5000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && !stopped) {
       clearTimeout(timer);
@@ -1927,6 +1975,7 @@ window.addEventListener('pagehide',clearWorkerLocation,{once:true});
     clearTimeout(timer);
     controller?.abort();
   }, { once: true });
+  window.addEventListener('online', () => { clearTimeout(timer); pollLifecycle(); });
 })();
 </script>
 <?php endif; ?>

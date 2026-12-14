@@ -187,12 +187,21 @@ foreach (['success','error','info','warning'] as $k) {
         unset($_SESSION['flash'][$k]);
     }
 }
+$queuedToasts = $_SESSION['flash_toasts'] ?? [];
+unset($_SESSION['flash_toasts']);
+if (is_array($queuedToasts)) {
+    foreach ($queuedToasts as $toast) {
+        if (is_array($toast) && in_array($toast['type'] ?? '', ['success','error','info','warning'], true) && is_string($toast['message'] ?? null)) {
+            $flashMessages[] = ['type' => $toast['type'], 'message' => $toast['message']];
+        }
+    }
+}
 if ($flashMessages): ?>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
     const flashData = <?= json_encode($flashMessages) ?>;
     flashData.forEach(f => {
-        if (window.FixItToast) window.FixItToast.show({type:f.type,title:f.type === 'success' ? 'Success' : 'Notice',message:f.message});
+        if (window.FixItToast) window.FixItToast.show({type:f.type,title:({success:'Success',error:'Action failed',warning:'Please note',info:'Update'})[f.type] || 'Update',message:f.message});
     });
 });
 </script>

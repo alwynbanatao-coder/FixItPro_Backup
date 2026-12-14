@@ -158,3 +158,8 @@ a.worker-cal-event:hover{text-decoration:underline;color:var(--color-primary-tex
 @media (prefers-reduced-motion: reduce) {
   .worker-payment-list-item, .profile-jump-pill, .worker-cal-list-row { transition: none !important; animation: none !important; }
 }
+.worker-customer-review-form { position: relative; }
+.worker-customer-review-form > summary { list-style: none; cursor: pointer; }
+.worker-customer-review-form > summary::-webkit-details-marker { display: none; }
+.worker-customer-review-form__body { display: grid; gap: .55rem; width: min(19rem, 80vw); padding: .75rem; position: absolute; z-index: 5; right: 0; top: calc(100% + .35rem); background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--shadow-md); }
+.worker-customer-review-form__body label { display: grid; gap: .3rem; font-size: .8rem; font-weight: 600; }

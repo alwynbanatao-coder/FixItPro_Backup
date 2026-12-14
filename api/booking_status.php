@@ -8,6 +8,7 @@ require_once __DIR__ . '/../includes/classes/SpecificQuoteSettlementService.php'
 require_once __DIR__ . '/../includes/classes/PaymentAcknowledgmentService.php';
 require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
 require_once __DIR__ . '/../includes/booking_lifecycle_fingerprint.php';
+require_once __DIR__ . '/../includes/booking_lifecycle_stepper.php';
 require_once __DIR__ . '/../includes/booking_errors.php';
 
 header('Content-Type: application/json; charset=utf-8');
@@ -80,6 +81,12 @@ $isSpecificModel = ($booking['booking_model'] ?? 'legacy_hourly') === 'specific_
 $latestTravelAuth = $isSpecificModel ? SpecificQuoteTravelService::latestForBooking($pdo, (int)$booking['id']) : null;
 $latestSettlement = $isSpecificModel ? SpecificQuoteSettlementService::latestForBooking($pdo, (int)$booking['id']) : null;
 $paymentAcknowledgment = PaymentAcknowledgmentService::getForBooking($pdo, (int)$booking['id']);
+$quoteOffered = false;
+if ($isSpecificModel) {
+    $offeredQuoteStmt = $pdo->prepare("SELECT EXISTS(SELECT 1 FROM booking_quotations WHERE booking_id=? AND status='offered')");
+    $offeredQuoteStmt->execute([(int)$booking['id']]);
+    $quoteOffered = (bool)$offeredQuoteStmt->fetchColumn();
+}
 $lifecycleState = [
     'status' => $booking['status'],
     'travel_auth_status' => $latestTravelAuth['status'] ?? null,
@@ -110,6 +117,25 @@ $lifecycleState = [
     'updated_at' => $booking['updated_at'],
 ];
 $lifecycleFingerprint = bookingLifecycleFingerprint($lifecycleState);
+$lifecycleRenderState = [
+    'quote_offered' => $quoteOffered,
+    'readiness_requested' => !empty($latestTravelAuth['readiness_requested_at']) && empty($latestTravelAuth['readiness_confirmed_at']),
+    'safety_confirmed' => !empty($latestTravelAuth['safety_verified_at']),
+    'viewer_safety_confirmed' => $role === ROLE_CUSTOMER
+        ? !empty($latestTravelAuth['customer_safety_acknowledged_at'])
+        : !empty($latestTravelAuth['worker_safety_acknowledged_at']),
+    'completion_reported' => ($latestTravelAuth['completion_status'] ?? '') === 'submitted',
+    'completion_disputed' => ($latestTravelAuth['completion_status'] ?? '') === 'disputed',
+    'viewer_cash_confirmed' => $role === ROLE_WORKER
+        ? in_array(($paymentAcknowledgment['status'] ?? ''), [PaymentAcknowledgmentService::STATUS_PENDING_CUSTOMER, PaymentAcknowledgmentService::STATUS_CONFIRMED], true)
+        : ($paymentAcknowledgment['status'] ?? '') === PaymentAcknowledgmentService::STATUS_CONFIRMED,
+    'both_cash_confirmed' => ($paymentAcknowledgment['status'] ?? '') === PaymentAcknowledgmentService::STATUS_CONFIRMED,
+    'cash_disputed' => ($paymentAcknowledgment['status'] ?? '') === PaymentAcknowledgmentService::STATUS_DISPUTED,
+    'review_url' => $role === ROLE_CUSTOMER
+        ? BASE_URL . '/customer/reviews.php?booking_id=' . (int)$booking['id']
+        : BASE_URL . '/worker/dashboard.php?booking_id=' . (int)$booking['id'],
+];
+$lifecycleHtml = renderBookingLifecycleStepper($booking, $role, $lifecycleRenderState);
 $readinessExpired = $latestTravelAuth !== null && TravelDelayPolicy::readinessExpired($latestTravelAuth, time());
 $originalArrival = $latestTravelAuth !== null ? TravelDelayPolicy::originalArrivalSeconds($latestTravelAuth) : null;
 $specificTravelCanStart = $isSpecificModel
@@ -159,6 +185,7 @@ echo json_encode([
     'settlement_status' => $latestSettlement['status'] ?? null,
     'payment_ack_status' => $paymentAcknowledgment['status'] ?? null,
     'lifecycle_fingerprint' => $lifecycleFingerprint,
+    'lifecycle_html' => $lifecycleHtml,
     'tracking_release_ms' => (int)$booking['released_ms'],
     'travel_started_at_ms' => $booking['travel_started_at_ms'] === null ? null : (int)$booking['travel_started_at_ms'],
     'booking_id'            => (int)$booking['id'],

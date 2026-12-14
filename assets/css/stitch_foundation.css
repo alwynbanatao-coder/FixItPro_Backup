@@ -146,6 +146,9 @@ p { color: var(--text-secondary); }
 .btn { min-height: 40px; border-radius: 999px; font-family: var(--font-sans); font-size: .875rem; font-weight: 600; box-shadow: none; }
 .btn-primary { background: var(--action-primary); color: #fff !important; box-shadow: none; }
 .btn-primary:hover { background: var(--action-primary-hover); box-shadow: none; }
+.btn-success { background: #15803d; color: #fff !important; border-color: #15803d; box-shadow: none; }
+.btn-success:hover { background: #166534; border-color: #166534; box-shadow: none; }
+.btn-success:focus-visible { outline: 3px solid var(--color-success-subtle); outline-offset: 2px; }
 .btn-secondary { background: var(--action-secondary); color: #fff !important; box-shadow: none; }
 .btn-secondary:hover { background: var(--action-secondary-hover); box-shadow: none; }
 .btn-outline, .btn-ghost { background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border); box-shadow: none; }

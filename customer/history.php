@@ -45,15 +45,27 @@ $bookingScheduleDataById = fetchBookingSessionSchedules($pdo, array_column($book
 
 // Pre-fetch reviewed booking IDs in bulk — avoids N+1 query in the loop below
 $reviewedBookingIds = [];
+$workerReviewsByBooking = [];
 $bookingActivity = [];
 if ($bookings) {
     $bIds = array_column($bookings, 'id');
     $ph   = implode(',', array_fill(0, count($bIds), '?'));
     require_once __DIR__ . '/../includes/classes/SpecificQuoteReviewService.php';
-    $rvSql = "SELECT booking_id FROM reviews WHERE booking_id IN ($ph)" . (SpecificQuoteReviewService::schemaReady($pdo) ? " AND reviewer_role = 'customer'" : '');
+    $reviewRolesReady = SpecificQuoteReviewService::schemaReady($pdo);
+    $rvSql = "SELECT booking_id FROM reviews WHERE booking_id IN ($ph)" . ($reviewRolesReady ? " AND reviewer_role = 'customer'" : '');
     $rvStmt = $pdo->prepare($rvSql);
     $rvStmt->execute($bIds);
     $reviewedBookingIds = $rvStmt->fetchAll(PDO::FETCH_COLUMN);
+    if ($reviewRolesReady) {
+        $workerReviewStmt = $pdo->prepare("SELECT r.booking_id,r.rating,r.comment FROM reviews r
+            JOIN bookings b ON b.id=r.booking_id
+            WHERE r.booking_id IN ($ph) AND r.reviewer_role='worker' AND r.is_hidden=0 AND r.is_published=1
+              AND b.booking_model='legacy_hourly'");
+        $workerReviewStmt->execute($bIds);
+        foreach ($workerReviewStmt->fetchAll(PDO::FETCH_ASSOC) as $workerReview) {
+            $workerReviewsByBooking[(int)$workerReview['booking_id']] = $workerReview;
+        }
+    }
     $activityStmt = $pdo->prepare("SELECT booking_id,from_status,to_status,actor_role,reason,created_at FROM booking_status_history WHERE booking_id IN ($ph) ORDER BY created_at DESC");
     $activityStmt->execute($bIds);
     foreach ($activityStmt->fetchAll() as $event) {
@@ -428,6 +440,16 @@ include __DIR__ . '/../includes/header.php';
                 </a>
                 <?php else: ?>
                 <span class="badge badge-success">Reviewed</span>
+                <?php endif; ?>
+                <?php if (($b['booking_model'] ?? 'legacy_hourly') === 'legacy_hourly' && isset($workerReviewsByBooking[(int)$b['id']])): ?>
+                <?php $workerReview = $workerReviewsByBooking[(int)$b['id']]; ?>
+                <details class="history-worker-review">
+                  <summary class="btn btn-sm btn-outline history-action-btn">Worker's review of you</summary>
+                  <div class="history-worker-review__content">
+                    <?= renderStarRating((int)$workerReview['rating'], 5, 14) ?>
+                    <?php if (!empty($workerReview['comment'])): ?><p><?= e((string)$workerReview['comment']) ?></p><?php endif; ?>
+                  </div>
+                </details>
                 <?php endif; ?>
                 <button type="button" onclick="fileComplaint(<?= $b['id'] ?>, '<?= e(addslashes($b['cat_name'])) ?>', <?= (($b['booking_model'] ?? 'legacy_hourly') === 'specific_quote') ? 'true' : 'false' ?>)" class="btn btn-sm btn-ghost history-action-btn history-report-btn" title="Report an issue or file a dispute">
                   <?= svgIcon('alert', 14) ?> Report

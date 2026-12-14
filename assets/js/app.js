@@ -366,13 +366,23 @@ window.FixItSwalDark = SwalDark;
 
 const SwalToast = {
   fire: (opts = {}) => {
+    if (window.FixItToast) {
+      const result = window.FixItToast.show({
+        type: String(opts.icon || 'info').toLowerCase(),
+        title: opts.title || '',
+        message: opts.text || '',
+        duration: typeof opts.timer === 'number' ? opts.timer : undefined,
+        action: opts.action,
+      });
+      return Promise.resolve({ isDismissed: false, isConfirmed: false, toast: result });
+    }
     if (typeof Swal === 'undefined') return Promise.resolve();
     const theme = getSwalThemeConfig();
     const isMobile = window.innerWidth <= 768;
     const toastType = String(opts.icon || 'info').toLowerCase();
     return Swal.fire({
       toast: true,
-      position: isMobile ? 'top' : 'top-end',
+      position: isMobile ? 'bottom' : 'bottom-end',
       showConfirmButton: false,
       timer: 4000,
       timerProgressBar: true,
@@ -1041,7 +1051,7 @@ const FixItToast = {
         this.container.id = 'fixit-toast-container';
         this.container.className = 'fixit-toast-container';
         this.container.setAttribute('role', 'region');
-        this.container.setAttribute('aria-label', 'Notifications');
+        this.container.setAttribute('aria-label', 'Status messages');
         document.body.appendChild(this.container);
       }
     }
@@ -1081,8 +1091,6 @@ const FixItToast = {
         existing.element.classList.remove('fixit-toast-shake');
         void existing.element.offsetWidth; // trigger reflow
         existing.element.classList.add('fixit-toast-shake');
-        clearTimeout(existing.timer);
-        existing.timer = setTimeout(() => this.dismiss(existing.element, toastKey), duration);
         return existing.element;
       }
     }
@@ -1090,8 +1098,9 @@ const FixItToast = {
     const container = this.getContainer();
     const toast = document.createElement('div');
     toast.className = `fixit-toast fixit-toast-${type}`;
-    toast.setAttribute('role', 'alert');
-    toast.setAttribute('aria-live', 'assertive');
+    const urgent = type === 'warning' || type === 'error' || type === 'danger';
+    toast.setAttribute('role', urgent ? 'alert' : 'status');
+    toast.setAttribute('aria-live', urgent ? 'assertive' : 'polite');
     toast.setAttribute('aria-atomic', 'true');
 
     const iconHtml = this.getIconSvg(type);
@@ -1103,8 +1112,9 @@ const FixItToast = {
       <div class="fixit-toast-content">
         <div class="fixit-toast-title">${safeTitle}</div>
         <div class="fixit-toast-message">${safeMessage}</div>
+        <div class="fixit-toast-actions"></div>
       </div>
-      <button type="button" class="fixit-toast-close" aria-label="Close notification">&times;</button>
+      <button type="button" class="fixit-toast-close" aria-label="Dismiss message">&times;</button>
       <div class="fixit-toast-progress" aria-hidden="true">
         <div class="fixit-toast-progress-bar" style="transition: width ${duration}ms linear; width: 100%;"></div>
       </div>
@@ -1118,6 +1128,33 @@ const FixItToast = {
       });
     }
 
+    const action = options.action;
+    if (action && typeof action === 'object' && action.label) {
+      const actionHost = toast.querySelector('.fixit-toast-actions');
+      let actionControl;
+      if (typeof action.href === 'string' && action.href !== '#') {
+        try {
+          const actionUrl = new URL(action.href, window.location.origin);
+          if (actionUrl.origin === window.location.origin) {
+            actionControl = document.createElement('a');
+            actionControl.href = actionUrl.pathname + actionUrl.search + actionUrl.hash;
+          }
+        } catch (_) {}
+      } else if (typeof action.onClick === 'function') {
+        actionControl = document.createElement('button');
+        actionControl.type = 'button';
+        actionControl.addEventListener('click', async () => {
+          actionControl.disabled = true;
+          try { await action.onClick(); } finally { this.dismiss(toast, toastKey); }
+        });
+      }
+      if (actionControl) {
+        actionControl.className = 'fixit-toast-action';
+        actionControl.textContent = String(action.label);
+        actionHost?.appendChild(actionControl);
+      }
+    }
+
     container.appendChild(toast);
 
     const progressBar = toast.querySelector('.fixit-toast-progress-bar');
@@ -1127,16 +1164,33 @@ const FixItToast = {
       });
     }
 
-    const timer = setTimeout(() => {
-      this.dismiss(toast, toastKey);
-    }, duration);
+    let remaining = duration;
+    let timerStarted = Date.now();
+    let timer = setTimeout(() => this.dismiss(toast, toastKey), duration);
+    const pauseTimer = () => {
+      if (!timer) return;
+      clearTimeout(timer);
+      timer = null;
+      remaining = Math.max(0, remaining - (Date.now() - timerStarted));
+    };
+    const resumeTimer = () => {
+      if (timer || !toast.isConnected) return;
+      timerStarted = Date.now();
+      timer = setTimeout(() => this.dismiss(toast, toastKey), remaining);
+    };
+    toast.addEventListener('mouseenter', pauseTimer);
+    toast.addEventListener('mouseleave', resumeTimer);
+    toast.addEventListener('focusin', pauseTimer);
+    toast.addEventListener('focusout', event => { if (!toast.contains(event.relatedTarget)) resumeTimer(); });
 
-    this.activeToasts.set(toastKey, { element: toast, timer });
+    this.activeToasts.set(toastKey, { element: toast, timer, pauseTimer, resumeTimer });
     return toast;
   },
 
   dismiss(toast, key) {
     if (!toast || !toast.parentNode) return;
+    const active = this.activeToasts.get(key);
+    if (active?.timer) clearTimeout(active.timer);
     this.activeToasts.delete(key);
     toast.style.animation = 'fixitToastSlideOut 0.28s cubic-bezier(0.4, 0, 1, 1) forwards';
     setTimeout(() => {
@@ -1164,6 +1218,30 @@ const FixItToast = {
 };
 
 window.FixItToast = FixItToast;
+
+document.addEventListener('click', async event => {
+  const control = event.target.closest('[data-copy-reference]');
+  if (!control) return;
+  const reference = String(control.dataset.copyReference || '').trim();
+  if (!reference) return;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(reference);
+    } else {
+      const field = document.createElement('textarea');
+      field.value = reference;
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      if (!document.execCommand('copy')) throw new Error('Clipboard copy failed.');
+      field.remove();
+    }
+    window.FixItToast.info('Copied', 'Booking reference copied to clipboard.');
+  } catch (_) {
+    window.FixItToast.error('Copy failed', 'Unable to copy the booking reference. Select and copy it manually.');
+  }
+});
 
 // ── Utility Exports ────────────────────────────────────────
 window.SW = {

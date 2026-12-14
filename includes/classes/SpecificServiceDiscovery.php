@@ -52,7 +52,7 @@ class SpecificServiceDiscovery {
             WHERE ws.service_id IN ($marks) AND ws.approval_status='approved' AND ws.is_active=1
             AND u.role='worker' AND u.is_active=1 AND u.is_verified=1 AND u.email_verified_at IS NOT NULL{$workerFilterSql}
             GROUP BY wp.id HAVING COUNT(DISTINCT ws.service_id)=?");$q->execute($queryParams);$candidates=$q->fetchAll();
-        $validator=new AppointmentValidator($pdo);$out=[];
+        $validator=new AppointmentValidator($pdo);$out=[];$scheduleCandidates=[];$alternatives=[];
         if($date!==''&&$mode==='specific')$validator=$validator->forSlotPreview(array_fill_keys(array_map('intval',array_column($candidates,'id')),null),[$date]);
         elseif($mode==='multi_day')$validator=$validator->forSlotPreview(
             array_fill_keys(array_map('intval',array_column($candidates,'id')),null),
@@ -60,6 +60,7 @@ class SpecificServiceDiscovery {
         );
         foreach($candidates as $w){
             if(!isWithinBacolodBoundary($w['service_lat'],$w['service_lng'])||!AppointmentValidator::isBookableByAvailability((bool)$w['is_available'],$w['accepts_advance_booking']===null?null:(bool)$w['accepts_advance_booking']))continue;
+            $scheduleCandidates[]=$w;
             if($mode==='multi_day'){
                 foreach($multiDaySessions as $session){
                     foreach($ids as $sid)if(!$manager->eligibility((int)$w['profile_id'],$sid,true,$session['work_date'])['eligible'])continue 3;
@@ -103,6 +104,36 @@ class SpecificServiceDiscovery {
             }
             $out[]=['avatar'=>$avatar,'is_available'=>(bool)$w['is_available'],'accepts_advance_booking'=>(bool)$w['accepts_advance_booking'],'id'=>(int)$w['id'],'name'=>$w['name'],'service_lat'=>(float)$w['service_lat'],'service_lng'=>(float)$w['service_lng'],'avg_rating'=>$rating['n']?(float)$rating['average']:null,'review_count'=>(int)$rating['n'],'distance_km'=>$distance,'bayesian_rating'=>$score['bayesian_rating'],'score'=>$score['final_score'],'schedule_status'=>$scheduleStatus,'suggested_at'=>$suggestedAt,'starting_prices'=>$q->fetchAll()];
         }
+        if($mode==='multi_day'&&!$out){
+            foreach([0,-1,1] as $shiftMinutes){
+                for($dayOffset=1;$dayOffset<=7&&count($alternatives)<3;$dayOffset++){
+                    $candidate=[];
+                    foreach($multiDaySessions as $session){
+                        $dateValue=new DateTimeImmutable($session['work_date'],new DateTimeZone('Asia/Manila'));
+                        $dateValue=$dateValue->modify('+'.$dayOffset.' days');
+                        $start=new DateTimeImmutable($session['work_date'].' '.$session['start_time'],new DateTimeZone('Asia/Manila'));
+                        $end=new DateTimeImmutable($session['work_date'].' '.$session['end_time'],new DateTimeZone('Asia/Manila'));
+                        if($shiftMinutes!==0){
+                            $start=$start->modify(($shiftMinutes>0?'+':'').$shiftMinutes.' minutes');
+                            $end=$end->modify(($shiftMinutes>0?'+':'').$shiftMinutes.' minutes');
+                        }
+                        if($start->format('Y-m-d')!==$session['work_date']||$end->format('Y-m-d')!==$session['work_date'])continue 2;
+                        $candidate[]=['work_date'=>$dateValue->format('Y-m-d'),'start_time'=>$start->format('H:i:s'),'end_time'=>$end->format('H:i:s')];
+                    }
+                    $availableCount=0;
+                    foreach($scheduleCandidates as $w){
+                        $servicesEligible=true;
+                        foreach($candidate as $session){
+                            foreach($ids as $sid){
+                                if(!$manager->eligibility((int)$w['profile_id'],$sid,true,$session['work_date'])['eligible']){$servicesEligible=false;break 2;}
+                            }
+                        }
+                        if($servicesEligible&&$validator->validateMultiDaySessions((int)$w['id'],$candidate,['for_slot_view'=>true,'lat'=>$lat,'lng'=>$lng])['valid'])$availableCount++;
+                    }
+                    if($availableCount>0)$alternatives[]=['sessions'=>$candidate,'available_workers'=>$availableCount];
+                }
+            }
+        }
         WorkerRecommendationRanker::sort($out,$sort);
         $cutoverActive = defined('SPECIFIC_QUOTE_CUTOVER_ENABLED') && SPECIFIC_QUOTE_CUTOVER_ENABLED === true && BookingPricing::specificQuoteEnabled($pdo);
         $requestsEnabled = BookingPricing::specificQuoteEnabled($pdo);
@@ -114,6 +145,6 @@ class SpecificServiceDiscovery {
                 ? 'Found ' . count($out) . ' eligible ' . (count($out) === 1 ? 'worker' : 'workers') . '. Choose a worker to request a fixed-price quotation.'
                 : 'Specific-service recommendations only. Booking these selections will be available in a later rollout.')
             : $emptyMsg;
-        return ['workers'=>$out,'count'=>count($out),'selected_services'=>$ids,'staged'=>!$cutoverActive,'booking_available'=>$cutoverActive,'message'=>$msg];
+        return ['workers'=>$out,'count'=>count($out),'alternatives'=>$alternatives,'selected_services'=>$ids,'staged'=>!$cutoverActive,'booking_available'=>$cutoverActive,'message'=>$msg];
     }
 }

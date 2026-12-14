@@ -40,11 +40,7 @@ if ($identitySchemaReady) {
                                     ? 'We could not confirm that the name on your ID matches your registration details. Review your information, retake the ID, or leave it for administrator review.'
                                     : 'Your ID photo could not be read clearly. Please retake the entire ID in good lighting with readable text.')),
                         'processing_failed' => 'Automatic reading could not finish. You may submit clearer photos or leave this submission for administrator review.',
-                        'needs_manual_review' => $correctionRounds>=2
-                            ? 'Two correction rounds have been used. An administrator will review this submission.'
-                            : (($checks['name']['status'] ?? '')==='mismatch'
-                                ? 'We could not confirm that the name on your ID matches your registration details. Review your information, retake the ID, or leave it for administrator review.'
-                                : 'The automatic check is uncertain. You may retake the photos or leave this submission for administrator review.'),
+                        'needs_manual_review' => 'Your complete ID and selfie have been submitted and are awaiting administrator review.',
                         default => 'Preliminary screening is complete. An administrator will make the final decision.'
                     };
                 }
@@ -59,13 +55,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         $action = profileText($_POST, 'upload_type', 20, true);
         if (!in_array($action, ['verification','certification','identity_group'], true)) throw new DomainException('Invalid upload request.');
+        $manualReviewEligible = $action === 'identity_group'
+            && is_array($_SESSION['identity_precheck_results']['front'] ?? null)
+            && ($_SESSION['identity_precheck_results']['front']['status'] ?? '') === 'escalated'
+            && !empty($_SESSION['identity_precheck_results']['front']['manual_review_available']);
         if ($action==='identity_group') submitWorkerIdentityEvidence($pdo,(int)$user['id'],$_POST,$_FILES);
         else {
             $file = $_FILES[$action === 'verification' ? 'document' : 'certificate'] ?? [];
-            submitWorkerDocument($pdo, (int)$user['id'], $action, $_POST, $file);
+            $reused = false;
+            submitWorkerDocument($pdo, (int)$user['id'], $action, $_POST, $file, $reused);
         }
         $flashLabel = $action === 'certification' ? 'Trade credential' : 'Identity verification';
-        flash('success', $flashLabel . ' submitted. Check its review status below.');
+        flash('success', $manualReviewEligible
+            ? 'Your checked ID and selfie were submitted. Your identity verification is awaiting administrator review.'
+            : ($action === 'certification' && $reused
+                ? 'This certificate was already submitted. The existing credential was reused.'
+                : $flashLabel . ' submitted. Check its review status below.'));
         redirect('/worker/verification.php' . (($_GET['return'] ?? '') === 'services' ? '?return=services#trade-credentials' : ''));
     } catch (Throwable $e) {
         $error = $e instanceof DomainException || $e instanceof InvalidArgumentException
@@ -193,7 +198,7 @@ include __DIR__ . '/../includes/header.php';
         </div>
         <p class="identity-slot-hint"><?= e($slotHints[$kind]) ?></p>
         <?php if ($kind === 'front'): ?>
-        <p class="identity-attempt-policy">Manual review can be requested after 3 different photos return inconclusive results. Confirmed mismatches and severe photo-quality issues do not count; correct those issues before continuing.</p>
+        <p class="identity-attempt-policy">Manual review becomes available after 3 different photos pass the quality check but fail automated matching. Duplicate photos and severe photo-quality issues do not count.</p>
         <?php endif; ?>
 
         <div class="identity-action-row">
@@ -248,7 +253,7 @@ include __DIR__ . '/../includes/header.php';
           <div class="precheck-state-notice" id="precheckStateNotice_<?= $kind ?>" role="status" aria-live="polite" hidden></div>
           <p class="precheck-attempt-count" id="precheckAttemptCount_<?= $kind ?>" role="status" aria-live="polite">Only new photos that pass the quality check use one of your 3 attempts.</p>
           <div class="precheck-manual-review-prompt" id="precheckManualReview_<?= $kind ?>" hidden>
-            <strong>Manual Review Available:</strong> Three passing-quality ID checks did not match. Submit the complete ID and selfie set to create an administrator review request.
+            <strong>Manual review is available.</strong> Three distinct, clear ID photos failed automated matching. This is not in the admin queue yet. Submit the checked ID and selfie to request administrator review.
           </div>
           <div class="precheck-name-mismatch-prompt" id="precheckNameMismatch_<?= $kind ?>" hidden style="margin-top:0.5rem;padding:0.6rem 0.75rem;background:var(--bg-secondary);border:1px solid var(--border);border-radius:var(--radius-sm);font-size:0.75rem;">
             <?= svgIcon('info', 14) ?> <span>Is your account name different from your ID? You can update your registered name in <a href="/worker/profile.php" style="color:var(--color-primary);text-decoration:underline;font-weight:600;">My Profile</a> before submitting.</span>
@@ -257,7 +262,7 @@ include __DIR__ . '/../includes/header.php';
         <?php endif; ?>
       </div>
       <?php endforeach; ?>
-      <button class="btn btn-primary" type="submit" id="submitIdentityBtn" style="margin-top:1.25rem;width:100%"><?= svgIcon('shield', 18) ?> <?= $canReplaceIdentity ? 'Submit corrected ID and selfie' : 'Submit complete identity set' ?></button>
+      <button class="btn btn-primary" type="submit" id="submitIdentityBtn" style="margin-top:1.25rem;width:100%"><?= svgIcon('shield', 18) ?> <span id="submitIdentityLabel" data-default-label="<?= e($canReplaceIdentity ? 'Submit corrected ID and selfie' : 'Submit complete identity set') ?>"><?= e($canReplaceIdentity ? 'Submit corrected ID and selfie' : 'Submit complete identity set') ?></span></button>
     </form>
     <?php else: ?>
     <form method="POST" enctype="multipart/form-data" data-loading>

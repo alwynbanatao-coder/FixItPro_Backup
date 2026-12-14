@@ -23,6 +23,7 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
         $action=$_POST['action']??'';
         $prepared=false;
         $publishedQuotationId=0;
+        $expiryAdjusted=false;
         if($action==='prepare'&&$role==='customer'){
             SpecificServiceDiscovery::ids($_POST['services']??null);
             if(!isWithinBacolodBoundary($_POST['lat']??null,$_POST['lng']??null))throw new DomainException('Choose a service location inside Bacolod City.');
@@ -32,19 +33,50 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
             if($newCancellationPolicyUnavailable)throw new DomainException('The cancellation policy could not be verified. Please refresh and try again.',503);
             $bid=$service->create($_POST, $_FILES);
         }
-        elseif($action==='offer')$publishedQuotationId=$service->offer($bid,$_POST);
-        elseif($action==='revise_offer')$service->reviseOffer($bid,$_POST);
-        elseif($action==='accept')$service->accept($bid,(int)($_POST['quotation_id']??0));
+        elseif(in_array($action,['offer','revise_offer'],true)){
+            $scheduleStmt=$pdo->prepare('SELECT total_days,scheduled_at FROM bookings WHERE id=?');
+            $scheduleStmt->execute([$bid]);
+            $bookingSchedule=$scheduleStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+            $proposedAt=is_string($_POST['proposed_at']??null)?(string)$_POST['proposed_at']:'';
+            if($action==='revise_offer'&&($_POST['on_site_variation']??'')==='1')$proposedAt=(string)($bookingSchedule['scheduled_at']??'');
+            if((int)($bookingSchedule['total_days']??0)>1 && $proposedAt!==''){
+                $now=(string)$pdo->query('SELECT NOW()')->fetchColumn();
+                $normalExpiry=min((new DateTimeImmutable($now,new DateTimeZone('Asia/Manila')))->modify('+24 hours')->format('Y-m-d H:i:s'),$proposedAt);
+                $calculated=QuotationRequestService::calculateOfferExpiry($now,$proposedAt,(string)$bookingSchedule['scheduled_at']);
+                $expiryAdjusted=$calculated<$normalExpiry;
+            }
+            if($action==='offer')$publishedQuotationId=$service->offer($bid,$_POST);
+            else $service->reviseOffer($bid,$_POST);
+        }
+        elseif($action==='accept'){
+            $service->accept($bid,(int)($_POST['quotation_id']??0));
+            $daysStmt=$pdo->prepare('SELECT total_days FROM bookings WHERE id=?');
+            $daysStmt->execute([$bid]);
+            $multiDay=(int)$daysStmt->fetchColumn()>1;
+            flash('success', $multiDay ? 'Quotation accepted. All scheduled work days are now reserved.' : 'Quotation accepted. Your booking is confirmed.');
+        }
         elseif($action==='cancel_pending')(new SpecificQuoteTravelService($pdo))->cancelBeforeDeparture($bid,is_string($_POST['reason']??null)?$_POST['reason']:'');
         elseif(in_array($action,['reject','withdraw','decline'],true))$service->respond($bid,(int)($_POST['quotation_id']??0),$action,QuotationRequestService::text($_POST['reason']??null,1000));
         else throw new DomainException('Acceptance and arbitrary transitions are unavailable.');
         if(!$prepared){
+            if($expiryAdjusted)flash('warning','Expiration adjusted to occur before Day 1 start time.');
+            if($action==='offer')flash('success','Quotation submitted to customer.');
+            elseif($action==='revise_offer')flash('success','Quotation revision saved.');
+            elseif(in_array($action,['reject','decline'],true))flash('info','Quotation declined.');
+            elseif($action==='withdraw')flash('info','Quotation withdrawn.');
+            elseif($action==='cancel_pending')flash('warning','Booking cancelled. Completed days remain preserved.');
             $redirect=BASE_URL.'/quotation_requests.php?id='.$bid;
             if($publishedQuotationId>0)$redirect.='#quotation-'.$publishedQuotationId;
             header('Location: '.$redirect);
             exit;
         }
-    }catch(DomainException|InvalidArgumentException $e){$error=$e->getMessage();}catch(Throwable $e){$error='The request could not be saved. Refresh and try again.';}
+    }catch(DomainException|InvalidArgumentException $e){
+        $error=$e->getMessage();
+        if(preg_match('/labor must be within PHP /i',$error)){
+            flash('error','Labor fee must stay within the approved service range.');
+            $error='';
+        }
+    }catch(Throwable $e){$error='The request could not be saved. Refresh and try again.';}
 }
 $detail=null;if($bid){try{$detail=$service->view($bid,!$requestsEnabled);}catch(DomainException $e){http_response_code(403);exit('Request unavailable.');}}
 $detailScheduleData=$detail?fetchBookingSessionSchedules($pdo,[$bid]):[];
@@ -105,13 +137,13 @@ if($role==='customer'&&isset($_GET['new'])&&$requestsEnabled&&$_SERVER['REQUEST_
     header('Location: '.$discoverBackUrl,true,303);
     exit;
 }
-$pageTitle=$role==='worker'?'Incoming Requests & Quotations':'Specific-service requests and quotations';
+$pageTitle=$role==='worker'?'Incoming Requests & Quotations':'Booking requests & quotations';
 $extraHead='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/vendor/leaflet/leaflet.css">';
 if($role==='customer')$extraHead.='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/customer_phase2b.css?v='.filemtime(__DIR__.'/assets/css/customer_phase2b.css').'">';
 elseif($role==='worker')$extraHead.='<link rel="stylesheet" href="'.e(BASE_URL).'/assets/css/worker_phase3a.css?v='.filemtime(__DIR__.'/assets/css/worker_phase3a.css').'">';
 include __DIR__.'/includes/header.php';
 ?>
-<div class="page-header <?= $role==='worker'?'worker-requests-header':'' ?>"><div><h1><?= $role==='worker'?'Incoming Requests':'Specific-service requests' ?></h1><p><?= $role==='worker'?'Review new service requests, send transparent quotations, and manage accepted work.':'Review the agreed scope, proposed changes and decisions for this booking.' ?></p></div></div>
+<div class="page-header <?= $role==='worker'?'worker-requests-header':'' ?>"><div><h1><?= $role==='worker'?'Incoming Requests':'Booking requests' ?></h1><p><?= $role==='worker'?'Review new service requests, send transparent quotations, and manage accepted work.':'Review the service request, worker quotation, and booking decisions.' ?></p></div></div>
 <?php if(!$requestsEnabled):?><div class="alert alert-info" role="status">Specific-service rollout is currently disabled for new requests. Showing authorized read-only access to your existing quotation records.</div><?php endif ?>
 <?php if($error):?><div class="alert alert-danger" role="alert"><?= e($error) ?></div><?php endif ?>
 <?php if(!$detail&&isset($_GET['new'])&&$role==='customer'&&$requestsEnabled&&$workerName===''):?><div class="alert alert-info" role="status">Choose services and an eligible worker in discovery before starting a request. <a href="<?= e($discoverBackUrl) ?>">Go to service discovery</a></div><?php endif ?>
@@ -175,7 +207,7 @@ $requestChoice=static function(array $s,bool $checked):string {
       <option value="afternoon" <?= $preferredPeriod==='afternoon'?'selected':'' ?>>Afternoon</option>
     </select>
   </div>
-  <p class="quick-schedule-help" id="req-schedule-help">Choose a preference and review the worker’s suggested times. Your request does not reserve an appointment.</p>
+  <p class="quick-schedule-help" id="req-schedule-help">Choose a preferred time and check the worker’s availability. Sending this request does not reserve an appointment; the selected time is reserved only after you accept the worker’s quotation.</p>
   <div class="quick-schedule-actions">
     <button class="btn btn-outline" type="button" id="req-find-suggestions" aria-controls="req-suggestions">Find appointment times</button>
   </div>

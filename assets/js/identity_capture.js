@@ -121,6 +121,12 @@ function stopIdentityCamera() {
 function updateSubmitButtonState() {
   const submitBtn = document.getElementById('submitIdentityBtn') || (identityForm ? identityForm.querySelector('button[type=submit]') : null);
   if (!submitBtn) return;
+  const submitLabel = document.getElementById('submitIdentityLabel');
+  if (submitLabel) {
+    submitLabel.textContent = precheckState.front.manualReview
+      ? 'Submit checked ID and selfie for review'
+      : (submitLabel.dataset.defaultLabel || submitLabel.textContent);
+  }
 
   const roleChoice = document.querySelector('input.role-choice:checked');
   if (roleChoice && roleChoice.value === 'customer') {
@@ -419,7 +425,7 @@ async function runIdentityPrecheck(kind, file) {
       inconclusive_retry: `Inconclusive (${precheckState.front.attemptCount}/3)`,
       duplicate_retry: 'Photo Already Checked',
       attempt_limit_reached: 'Attempt Limit Reached',
-      escalated: 'Escalated to Admin',
+      escalated: 'Manual Review Available',
       passed: 'Passed',
       check_error: 'Check Failed'
     };
@@ -440,11 +446,11 @@ async function runIdentityPrecheck(kind, file) {
     } else if (resultStatus === 'attempt_limit_reached') {
       noticeText = 'All three passing-quality ID checks are already used. Continue with the ID photo that was checked; no further OCR attempts are available.';
     } else if (resultStatus === 'inconclusive_retry' && precheckState.front.attemptCount === 1) {
-      noticeText = `Attempt 1 of 3 failed: ${failedSummary} did not match. You have 2 attempts remaining before this verification is escalated to an admin.`;
+      noticeText = `Attempt 1 of 3 failed: ${failedSummary} did not match. You have 2 attempts remaining before manual review becomes available.`;
     } else if (resultStatus === 'inconclusive_retry' && precheckState.front.attemptCount === 2) {
-      noticeText = `Attempt 2 of 3 failed: ${failedSummary} did not match. You have 1 final attempt remaining—if the next attempt fails, your submission will be escalated to an admin for manual review.`;
+      noticeText = `Attempt 2 of 3 failed: ${failedSummary} did not match. You have 1 final attempt remaining. If it also fails, you can submit the checked ID and selfie for manual review.`;
     } else if (resultStatus === 'escalated') {
-      noticeText = 'Maximum automated attempts (3/3) exceeded. Your ID could not be automatically verified and has been escalated for manual admin review. Ensure your selfie is captured and submit your application.';
+      noticeText = 'Three qualifying ID checks failed automated matching. You may now submit this checked ID with your selfie for administrator review. It is not in the admin queue until you submit.';
     } else if (resultStatus === 'passed') {
       noticeText = 'All checks passed. Your ID is ready for submission.';
     }
@@ -460,9 +466,7 @@ async function runIdentityPrecheck(kind, file) {
       msg.className = 'precheck-message status-' + resultStatus;
     }
 
-    if (manualPrompt) {
-      manualPrompt.hidden = true;
-    }
+    if (manualPrompt) manualPrompt.hidden = !(precheckState.front.manualReview && precheckState.front.canSubmit);
 
     if (mismatchPrompt) {
       mismatchPrompt.hidden = (data.name?.status !== 'mismatch');

@@ -52,7 +52,8 @@ if (workerEligibilitySchemaReady($pdo) && ($submittedType === '' || !in_array($s
 }
 
 try {
-    $certId = submitWorkerDocument($pdo, (int)$user['id'], 'certification', $_POST, $_FILES['certificate'] ?? []);
+    $reused = false;
+    $certId = submitWorkerDocument($pdo, (int)$user['id'], 'certification', $_POST, $_FILES['certificate'] ?? [], $reused);
 
     $stmt = $pdo->prepare(
         'SELECT wc.id, wc.cert_name, wc.status, wc.category_id, wc.credential_type, wc.issuing_body, wc.regulatory_scope, wc.expiry_date, c.name AS category_name
@@ -95,7 +96,10 @@ try {
 
     echo json_encode([
         'success' => true,
-        'message' => 'Credential uploaded and ready to attach to your application.',
+        'reused' => $reused,
+        'message' => $reused
+            ? 'This certificate is already in My Credentials. The existing submission was reused.'
+            : 'Credential uploaded and ready to attach to your application.',
         'credential' => [
             'id' => (int)$credential['id'],
             'cert_name' => (string)$credential['cert_name'],

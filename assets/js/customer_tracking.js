@@ -7,6 +7,7 @@ window.FixItCustomerTracking = (() => {
     const doc=typeof document==='undefined'?null:document;
     const now=()=>typeof performance==='undefined'?Date.now():performance.now();
     const interval=Math.max(3000,Number(config.intervalMs)||3000);
+    const statusInterval=Math.max(3000,Number(config.statusIntervalMs)||15000);
     let stopped=false, generation=0, locationBusy=false, statusBusy=false;
     let locationTimer, statusTimer, expiryTimer, reloadTimer, locationRequest, statusRequest;
     let locationFailures=0, statusFailures=0, state='waiting', note='', metadata=null, freshUntil=0, releaseBoundary=0, verificationNeeded=false, lastFixTimestamp=0;
@@ -29,7 +30,7 @@ window.FixItCustomerTracking = (() => {
       verificationNeeded=true;invalidate();unavailable(message);scheduleStatus();
     }
     function scheduleLocation() { clearTimeout(locationTimer);if(!stopped&&visible()&&online())locationTimer=setTimeout(pollLocation,Math.min(interval*2**locationFailures,60000)); }
-    function scheduleStatus() { clearTimeout(statusTimer);if(!stopped&&visible()&&online())statusTimer=setTimeout(pollStatus,Math.min(15000*2**statusFailures,60000)); }
+    function scheduleStatus() { clearTimeout(statusTimer);if(!stopped&&visible()&&online())statusTimer=setTimeout(pollStatus,Math.min(statusInterval*2**statusFailures,60000)); }
     async function request(url,kind,attempt) {
       const controller=new AbortController();if(kind==='location')locationRequest=controller;else statusRequest=controller;
       let timeout,onAbort;
@@ -109,7 +110,7 @@ window.FixItCustomerTracking = (() => {
           statusFailures=1;suppress('Location authorization could not be verified. Retrying automatically.');return;
         }
         if(typeof data.lifecycle_fingerprint==='string') {
-          if(lifecycleFingerprint!==null&&data.lifecycle_fingerprint!==lifecycleFingerprint){config.reload?.();return;}
+          if(lifecycleFingerprint!==null&&data.lifecycle_fingerprint!==lifecycleFingerprint&&!config.inPlaceLifecycle){config.reload?.();return;}
           lifecycleFingerprint=data.lifecycle_fingerprint;
         }
         config.onStatus?.(data);
@@ -143,7 +144,7 @@ window.FixItCustomerTracking = (() => {
     window.addEventListener('online',()=>{if(!stopped)setTimeout(refresh,0);});
     window.addEventListener('pagehide',()=>{stop('Tracking paused after leaving this page.');clearInterval(heartbeat);clearTimeout(reloadTimer);},{once:true});
     window.addEventListener('pageshow',event=>{if(event.persisted)config.reload?.();});
-    render();if(visible()&&online()){pollLocation();statusTimer=setTimeout(pollStatus,8000);}else pause(!visible()?'Return to this booking tab to load tracking.':'You’re offline. Tracking will resume when you reconnect.');
+    render();if(visible()&&online()){pollLocation();statusTimer=setTimeout(pollStatus,Math.min(8000,statusInterval));}else pause(!visible()?'Return to this booking tab to load tracking.':'You’re offline. Tracking will resume when you reconnect.');
     return control;
   }
   return {start};

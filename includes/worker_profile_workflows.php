@@ -321,8 +321,9 @@ function saveWorkerProfile(PDO $pdo, int $userId, array $input, array $uploads=[
     } catch(Throwable $e) {if($pdo->inTransaction())$pdo->rollBack();if($recovery)$recovery->finish('rolled_back_retained');throw $e;}
 }
 
-function submitWorkerDocument(PDO $pdo, int $userId, string $type, array $input, array $file): int {
+function submitWorkerDocument(PDO $pdo, int $userId, string $type, array $input, array $file, ?bool &$reused = null): int {
     if (!in_array($type,['verification','certification'],true)) throw new DomainException('Invalid upload request.');
+    if ($reused !== null) $reused = false;
     $recovery=null; $pdo->beginTransaction();
     try {
         [$user,$profile]=lockProfileOwner($pdo,$userId); $metadata=[];
@@ -366,7 +367,7 @@ function submitWorkerDocument(PDO $pdo, int $userId, string $type, array $input,
         $checked=inspectSecureUpload($file,['image/jpeg','image/png','application/pdf']);
         $table=$type==='verification'?'worker_verifications':'worker_certifications';
         $existing=matchingProfileUpload($pdo,$table,(int)$profile['id'],$checked['hash'],$metadata);
-        if($existing!==null){$pdo->commit();return $existing;}
+        if($existing!==null){if($reused!==null)$reused=true;$pdo->commit();return $existing;}
         $recovery=new ProfileUploadRecovery($type,$userId); $directory=$type==='verification'?'verifications':'certifications';
         $path=$recovery->save($file,$directory,['image/jpeg','image/png','application/pdf']);profileUploadFile($path,$directory);
         if ($type === 'verification') {

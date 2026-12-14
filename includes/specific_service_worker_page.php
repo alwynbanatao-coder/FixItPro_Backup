@@ -1019,7 +1019,7 @@ foreach ($allCatalogServices as $service) {
       registerUploadedCredential(data.credential, data.matching_service_ids || [], autoCheck);
       fileInput.value = '';
       if (window.FixItToast) {
-        window.FixItToast.show({ type: 'success', title: 'Credential uploaded', message: data.message || 'Ready to attach to your application.' });
+        window.FixItToast.show({ type: 'success', title: data.reused ? 'Existing credential reused' : 'Credential uploaded', message: data.message || 'Ready to attach to your application.' });
       }
       return true;
     } catch (err) {

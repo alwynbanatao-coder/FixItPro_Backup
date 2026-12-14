@@ -90,7 +90,7 @@ if($manager->ready() && $_SERVER['REQUEST_METHOD']==='POST'){
                 else throw new DomainException('Invalid service action.');
             }elseif($specificServiceMode==='references')$manager->reference((int)$actor['id'],$sid,$_POST);
             else {$wid=filter_var($_POST['worker_id']??null,FILTER_VALIDATE_INT,['options'=>['min_range'=>1]]);if(!$wid||!is_array($_POST['relevance']??[]))throw new DomainException('Invalid application.');$manager->review((int)$actor['id'],$wid,$sid,(string)($_POST['decision']??''),(string)($_POST['reason']??''),$_POST['relevance']??[]);}
-            flash('success',$action==='price_only'?'Starting Price updated. Service approval and activation are unchanged.':'Service changes saved.');
+                flash('success',$action==='price_only'?'Starting Price updated. Service approval and activation are unchanged.':'Profile changes saved.');
             header('Location: ?specific_services=1'.($action==='price_only'?'&service='.$sid.'#service-'.$sid:''));exit;
         }catch(DomainException $e){$error=$e->getMessage();}catch(Throwable $e){$error='The change could not be saved. Refresh and try again.';}
     }

@@ -102,6 +102,7 @@ window.FixItWorkerLocation = (() => {
         if (response.status===401 || response.status===403) { stop('Location authorization ended. Sign in again if needed.'); return false; }
         if (!response.ok) throw Error('Booking status could not be verified.');
         const data=await response.json();
+        config.onStatus?.(data);
         if (!data.success || data.booking_id!==config.bookingId || data.cancellation_hold!==false || data.tracking_eligible!==true || data.status!=='accepted' || data.travel_started_at_ms!==config.travelSessionMs) {
           if (data.success && (data.cancellation_hold===true || data.tracking_eligible===false || data.status!=='accepted')) stop('Location sharing ended for this booking.');
           else pause('Booking eligibility could not be verified. Retry location access.');

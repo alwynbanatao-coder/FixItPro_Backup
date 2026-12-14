@@ -376,6 +376,11 @@ function flash(string $key, string $message): void {
     $_SESSION['flash'][$key] = $message;
 }
 
+function queueToast(string $type, string $message): void {
+    if (!in_array($type, ['success', 'error', 'warning', 'info'], true)) return;
+    $_SESSION['flash_toasts'][] = ['type' => $type, 'message' => $message];
+}
+
 function getFlash(string $key): ?string {
     $msg = $_SESSION['flash'][$key] ?? null;
     unset($_SESSION['flash'][$key]);

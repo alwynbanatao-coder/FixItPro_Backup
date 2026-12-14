@@ -260,6 +260,9 @@
 .guided-booking-shell #guidedPane3 .guided-review-box { min-width:0; padding:1.1rem 1.15rem; border-radius:14px; background:var(--bg-card); }
 .guided-booking-shell #guidedPane3 .guided-review-grid .guided-review-box:first-child { background:var(--color-primary-subtle); }
 .guided-booking-shell #guidedPane3 .guided-review-box h3 { color:var(--text-secondary); font-size:.78rem; }
+.guided-booking-shell #guidedPane3 .guided-review-heading { display:flex; align-items:center; justify-content:space-between; gap:.65rem; margin-bottom:.55rem; }
+.guided-booking-shell #guidedPane3 .guided-review-heading h3 { margin:0; }
+.guided-booking-shell #guidedPane3 .guided-review-heading button { flex:0 0 auto; }
 .guided-booking-shell #guidedPane3 .guided-review-box :is(p,div) { overflow-wrap:anywhere; }
 .guided-next-heading { margin:1.4rem 0 .65rem; font-size:1.05rem; }
 .guided-booking-shell #guidedPane3 .phase2a-review-process { background:var(--bg-secondary); }

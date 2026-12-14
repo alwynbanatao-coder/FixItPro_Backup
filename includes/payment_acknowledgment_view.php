@@ -250,7 +250,7 @@ function renderCustomerPaymentSection(PDO $pdo, array $booking, ?array $payment,
           <div style="margin-top:.2rem;">This stays pending until you confirm or report a discrepancy.</div>
         </div>
         <div class="payment-customer-actions">
-          <button type="button" class="btn btn-sm btn-secondary" data-cancellation-modal-open="<?= e($confirmDialogId) ?>">
+          <button type="button" class="btn btn-sm btn-success" data-cancellation-modal-open="<?= e($confirmDialogId) ?>">
             <?= svgIcon('checkmark', 14) ?> Confirm Payment
           </button>
           <button type="button" class="btn btn-sm btn-outline" data-cancellation-modal-open="<?= e($disputeDialogId) ?>">
@@ -284,7 +284,7 @@ function renderCustomerPaymentSection(PDO $pdo, array $booking, ?array $payment,
               <div class="alert alert-danger alert-persistent" data-payment-error role="alert" hidden style="margin:0;"></div>
               <footer class="booking-cancellation-form-actions booking-cancellation-dialog-footer">
                 <button type="button" class="btn btn-outline btn-sm booking-cancellation-dismiss" data-cancellation-dialog-close>Cancel</button>
-                <button type="submit" class="btn btn-secondary btn-sm booking-cancellation-submit">Confirm ₱<?= e($reportedAmtFormatted) ?> Paid</button>
+                <button type="submit" class="btn btn-success btn-sm booking-cancellation-submit">Confirm ₱<?= e($reportedAmtFormatted) ?> Paid</button>
               </footer>
             </form>
           </div>

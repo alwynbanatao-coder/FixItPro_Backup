@@ -316,3 +316,8 @@
 @media (prefers-reduced-motion: reduce) {
   .booking-card, .review-card, .tracking-card { transition: none !important; animation: none !important; }
 }
+.history-worker-review { position: relative; }
+.history-worker-review > summary { list-style: none; cursor: pointer; }
+.history-worker-review > summary::-webkit-details-marker { display: none; }
+.history-worker-review__content { display: grid; gap: .35rem; padding: .6rem .75rem; background: var(--bg-secondary); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.history-worker-review__content p { margin: 0; max-width: 24rem; font-size: .82rem; color: var(--text-secondary); }

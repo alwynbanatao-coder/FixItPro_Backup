@@ -341,6 +341,10 @@ if ($multiDaySessions) {
                 }
                 $availableCount = 0;
                 foreach ($workersBeforeSchedule ?? [] as $worker) {
+                    if ($worker['service_lat'] === null || $worker['service_lng'] === null
+                        || !isWithinBacolodBoundary((float)$worker['service_lat'], (float)$worker['service_lng'])) {
+                        continue;
+                    }
                     if ($validator->validateMultiDaySessions((int)$worker['id'], $candidate, ['lat'=>$lat,'lng'=>$lng])['valid']) $availableCount++;
                 }
                 if ($availableCount > 0) $multiDayAlternatives[] = ['sessions'=>$candidate, 'available_workers'=>$availableCount];
