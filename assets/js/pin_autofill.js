@@ -194,6 +194,8 @@
             landmarkInput = null,
             barangayCoordinates = null,
             statusEl = null,
+            endpoint = '/api/reverse_geocode.php',
+            csrfToken = '',
             debounceMs = DEFAULT_DEBOUNCE_MS,
             onFilled = null
         } = config;
@@ -225,22 +227,32 @@
             controller = new AbortController();
             const timeout = setTimeout(() => controller?.abort(), FETCH_TIMEOUT_MS);
             try {
-                const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(String(lat))}&lon=${encodeURIComponent(String(lng))}&zoom=18&addressdetails=1`;
-                const res = await fetch(url, {
-                    headers: { Accept: 'application/json' },
+                const res = await fetch(endpoint, {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: {
+                        Accept: 'application/json',
+                        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                        'X-CSRF-Token': csrfToken
+                    },
+                    body: new URLSearchParams({ lat: String(lat), lng: String(lng) }),
                     signal: controller.signal
                 });
-                if (!res.ok) throw new Error('Reverse geocode HTTP ' + res.status);
                 const payload = await res.json();
                 if (requestId !== sequence) return;
+                if (!res.ok || !payload.success) {
+                    throw new Error(payload.message || 'Address lookup is unavailable. Please enter the address manually.');
+                }
+                if (payload.city !== 'Bacolod City' || payload.city_verified !== true) {
+                    throw new Error('The returned address could not be verified inside Bacolod City. Please review the pin.');
+                }
 
                 const parts = extractAddressParts(payload, lat, lng, barangaySelect, barangayCoordinates);
                 const brgyApplied = setSelectSilently(barangaySelect, parts.barangay);
                 if (streetInput && parts.street) streetInput.value = parts.street;
-                if (landmarkInput && parts.landmark) landmarkInput.value = parts.landmark;
 
                 const filledSummary = [parts.street, parts.barangay].filter(Boolean).join(', ');
-                if (parts.street || parts.landmark || brgyApplied) {
+                if (parts.street || brgyApplied) {
                     setStatus(
                         'success',
                         filledSummary
@@ -248,25 +260,21 @@
                             : 'Address filled from map pin — review or edit if needed.'
                     );
                 } else {
-                    setStatus('idle', 'Pin placed inside Bacolod City. Please enter the street and landmark manually.');
+                    setStatus('idle', 'Pin placed inside Bacolod City. Please enter the street manually.');
                 }
                 onFilled?.(parts);
             } catch (error) {
                 if (requestId !== sequence) return;
                 const fallbackBrgy = nearestBarangay(lat, lng, barangaySelect, barangayCoordinates);
                 const brgyApplied = setSelectSilently(barangaySelect, fallbackBrgy);
-                if (landmarkInput && fallbackBrgy && !String(landmarkInput.value || '').trim()) {
-                    landmarkInput.value = 'Near ' + fallbackBrgy;
-                }
                 if (brgyApplied) {
-                    setStatus('idle', `Offline fallback: nearest barangay set to ${fallbackBrgy} — please verify street and landmark.`);
+                    setStatus('idle', `Address lookup unavailable. Barangay suggested as ${fallbackBrgy}; enter the street manually.`);
                 } else {
                     setStatus('idle', 'Map pin saved. Automatic address lookup is unavailable right now; please fill the address fields.');
                 }
                 onFilled?.({
                     barangay: fallbackBrgy || '',
                     street: '',
-                    landmark: fallbackBrgy ? 'Near ' + fallbackBrgy : '',
                     source: 'offline_fallback'
                 });
             } finally {

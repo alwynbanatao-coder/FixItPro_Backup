@@ -48,6 +48,7 @@ let workerMarkers = [];
 let map = null;
 let customerMarker = null;
 let isSubmitting = false;
+let bookingAddressLookup = null;
 
 function invalidateAddressLookup() {
     const status = document.getElementById('bookingGeocodeStatus');
@@ -1065,6 +1066,8 @@ function setCustomerLocation(lat, lng, restore = false) {
     }
     customerLat = lat;
     customerLng = lng;
+    if (restore) bookingAddressLookup?.cancel();
+    else bookingAddressLookup?.lookup(lat, lng);
     hasCustomCustomerPin = true;
     const postLat = document.getElementById('postLat');
     const postLng = document.getElementById('postLng');
@@ -2148,6 +2151,17 @@ function initBookingFormSubmission() {
 
 // ── Page Initialization ──────────────────────────────────────────
 function initBooking() {
+    const bookingForm = document.getElementById('bookingMainForm') || document.querySelector('form');
+    const csrfToken = bookingForm?.querySelector('input[name="csrf_token"]')?.value || '';
+    bookingAddressLookup = window.FixItProfileAddressLookup?.create({
+        endpoint: `${window.BOOKING_CONFIG?.baseUrl || ''}/api/reverse_geocode.php`,
+        csrfToken,
+        houseInput: document.getElementById('inputHouse'),
+        streetInput: document.getElementById('inputStreet'),
+        barangaySelect: document.getElementById('inputBarangay'),
+        status: document.getElementById('bookingGeocodeStatus'),
+        replaceOnLookup: true
+    }) || null;
     document.addEventListener('click', e => {
         const button = e.target.closest('.btn-worker-map-select');
         if (!button) return;

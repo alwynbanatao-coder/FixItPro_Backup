@@ -29,7 +29,7 @@
     }
 
     function create(options) {
-        const { endpoint, csrfToken, houseInput, streetInput, barangaySelect, status, debounceMs = 500 } = options;
+        const { endpoint, csrfToken, houseInput, streetInput, barangaySelect, status, debounceMs = 500, replaceOnLookup = false } = options;
         const touched = new Set();
         const lastAutoValue = new Map();
         let timer = null;
@@ -66,6 +66,7 @@
         }
 
         function canFill(field) {
+            if (replaceOnLookup) return Boolean(field);
             if (!field || touched.has(field)) return false;
             const currentValue = String(field.value || '').trim();
             return currentValue === '' || currentValue === lastAutoValue.get(field);
@@ -73,6 +74,11 @@
 
         function fill(field, value) {
             const cleanValue = Array.from(new Set(value.map(part => part.trim()).filter(Boolean))).join(', ');
+            if (replaceOnLookup && field) {
+                field.value = cleanValue;
+                lastAutoValue.set(field, cleanValue);
+                return Boolean(cleanValue);
+            }
             if (!cleanValue || !canFill(field)) return false;
             field.value = cleanValue;
             lastAutoValue.set(field, cleanValue);
@@ -106,7 +112,11 @@
                 const houseFilled = fill(houseInput, valueFrom(address, houseKeys));
                 const streetFilled = fill(streetInput, valueFrom(address, streetKeys));
                 const barangay = matchBarangay(barangaySelect, valueFrom(address, barangayKeys));
-                const barangayFilled = Boolean(barangay && barangaySelect && !touched.has(barangaySelect));
+                const barangayFilled = Boolean(barangay && barangaySelect && (replaceOnLookup || !touched.has(barangaySelect)));
+                if (replaceOnLookup && barangaySelect && !barangay) {
+                    barangaySelect.value = '';
+                    lastAutoValue.set(barangaySelect, '');
+                }
                 if (barangayFilled) {
                     barangaySelect.value = barangay.value;
                     lastAutoValue.set(barangaySelect, barangay.value);

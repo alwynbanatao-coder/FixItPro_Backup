@@ -201,7 +201,7 @@ window.FixItDiscoveryMount = function () {
             currentButton.disabled = false;
             const { latitude, longitude } = position.coords;
             if (!isInBacolod(latitude, longitude)) { showStep2Error('Your current location is outside Bacolod City. Enter a service address and tap the map.'); return; }
-            ['step2Barangay', 'step2Street', 'step2Landmark'].forEach(id => { document.getElementById(id).value = ''; });
+            ['step2Barangay', 'step2Street'].forEach(id => { document.getElementById(id).value = ''; });
             window.FixItPinAutofill?.syncSelectDisplay?.(document.getElementById('step2Barangay'));
             applyDestinationPin(latitude.toFixed(6), longitude.toFixed(6), true, true);
             document.getElementById('step2Barangay')?.focus();
@@ -251,7 +251,9 @@ window.FixItDiscoveryMount = function () {
         streetInput: document.getElementById('step2Street'),
         landmarkInput: document.getElementById('step2Landmark'),
         barangayCoordinates: parsedDiscoveryConfig.barangays || {},
-        statusEl: document.getElementById('step2PinAutofillStatus')
+        statusEl: document.getElementById('step2PinAutofillStatus'),
+        endpoint: form.dataset.reverseGeocodeUrl || '/api/reverse_geocode.php',
+        csrfToken: form.querySelector('input[name="csrf_token"]')?.value || ''
     }) || null;
     const BACOLOD = [10.6765, 122.9509];
     const INITIAL_LAT = Number.parseFloat(form.dataset.initialLat || '') || BACOLOD[0];

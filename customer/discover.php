@@ -391,7 +391,7 @@ $preferredStartTimes = AppointmentValidator::preferredStartTimes($pdo);
   </form>
 
   <!-- STEP 2 & STEP 3: DETAILS + REVIEW & SUBMIT -->
-  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" enctype="multipart/form-data" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>" data-multiday-availability-url="<?= e(BASE_URL.'/api/check_multiday_availability.php') ?>">
+  <form method="post" action="<?= e(BASE_URL) ?>/customer/discover.php" id="guidedQuotationSubmitForm" enctype="multipart/form-data" novalidate data-declarations-complete="<?= $declarationsComplete ? '1' : '0' ?>" data-cancellation-policy-unavailable="<?= $cancellationPolicyUnavailable ? '1' : '0' ?>" data-suggestions-url="<?= e(BASE_URL.'/api/appointment_suggestions.php') ?>" data-multiday-availability-url="<?= e(BASE_URL.'/api/check_multiday_availability.php') ?>" data-reverse-geocode-url="<?= e(BASE_URL.'/api/reverse_geocode.php') ?>">
     <input type="hidden" name="csrf_token" value="<?= e(csrf()) ?>">
     <input type="hidden" name="action" value="create">
     <input type="hidden" name="request_key" value="<?= e($requestKey) ?>">

@@ -539,7 +539,7 @@ include __DIR__ . '/../includes/header.php';
             <small style="color:var(--text-muted);font-size:0.75rem;margin-top:6px;display:block;">
               Enter the service address and select its exact map pin within Bacolod City.
             </small>
-            <p id="bookingGeocodeStatus" role="status" aria-live="polite" class="form-text">For privacy, your address is not sent to a public lookup. Select and check the exact map pin yourself.</p>
+            <p id="bookingGeocodeStatus" role="status" aria-live="polite" class="form-text">Choose a map pin to privately suggest the house, street, and barangay. Review the address and confirm the destination.</p>
             <button type="button" class="btn btn-ghost btn-sm" onclick="goToStep(1)">Set pin and refresh workers</button>
             <label style="display:block;margin:1rem 0;color:var(--text-secondary)">
               <input type="checkbox" id="destination" name="destination_confirmed" value="1" required <?= $draftHasPin && ($bookingDraft['destination_confirmed'] ?? '') === '1' ? 'checked' : '' ?>>
@@ -788,6 +788,7 @@ include __DIR__ . '/../includes/header.php';
   };
   </script>
   <script src="<?= BASE_URL ?>/assets/js/service_area.js"></script>
+  <script src="<?= BASE_URL ?>/assets/js/profile_address_lookup.js?v=<?= filemtime(__DIR__ . '/../assets/js/profile_address_lookup.js') ?>"></script>
   <script src="<?= BASE_URL ?>/assets/js/worker_profile_modal.js?v=<?= filemtime(__DIR__ . '/../assets/js/worker_profile_modal.js') ?>"></script>
   <script src="<?= BASE_URL ?>/assets/js/booking.js?v=<?= filemtime(__DIR__ . '/../assets/js/booking.js') ?>"></script>
 <?php endif; ?>
